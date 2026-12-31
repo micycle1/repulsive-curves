@@ -1,0 +1,179 @@
+package com.github.micycle1.repulsivecurves;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.Random;
+
+import org.junit.jupiter.api.Test;
+
+/** Checks the fast, approximate algorithms against the slow, exact ones. */
+class SolverTest {
+
+	static CurveNetwork blob(int n) {
+		double[] p = new double[2 * n];
+		for (int i = 0; i < n; i++) {
+			double t = 2 * Math.PI * i / n, r = 1 + .35 * Math.cos(3 * t) + .12 * Math.sin(5 * t);
+			p[2 * i] = 1.3 * r * Math.cos(t);
+			p[2 * i + 1] = r * Math.sin(t);
+		}
+		return CurveNetwork.loop(p);
+	}
+
+	private static double distance(double[] a, double[] b) {
+		double e = 0, s = 0;
+		for (int i = 0; i < a.length; i++) {
+			e += (a[i] - b[i]) * (a[i] - b[i]);
+			s += a[i] * a[i];
+		}
+		return Math.sqrt(e / s);
+	}
+
+	private static double[] multiply(double[][] a, double[] x) {
+		double[] y = new double[x.length];
+		for (int i = 0; i < a.length; i++) {
+			for (int j = 0; j < a.length; j++) {
+				y[2 * i] += a[i][j] * x[2 * j];
+				y[2 * i + 1] += a[i][j] * x[2 * j + 1];
+			}
+		}
+		return y;
+	}
+
+	@Test
+	void barnesHutApproximatesEnergyAndGradient() {
+		for (CurveNetwork c : new CurveNetwork[] { blob(500), GradientTest.graph() }) {
+			TangentPointEnergy e = new TangentPointEnergy(3, 6);
+			double[] exact = new double[2 * c.n], fast = new double[2 * c.n], opened = new double[2 * c.n];
+			double value = e.addGradient(c, exact);
+			assertEquals(1, e.evaluate(c, BodyTree.ofVertices(c), .25, fast) / value, .01);
+			assertTrue(distance(exact, fast) < .02);
+			assertEquals(1, e.evaluate(c, BodyTree.ofVertices(c), 0, opened) / value, 1e-12);
+			assertTrue(distance(exact, opened) < 1e-12);
+		}
+	}
+
+	@Test
+	void hierarchicalMetricApproximatesDenseMetric() {
+		CurveNetwork c = blob(500);
+		double[][] a = SobolevMetric.gram(c, 3, 6);
+		double[] x = new Random(1).doubles(2 * c.n, -1, 1).toArray(), y = new double[2 * c.n];
+		new HierarchicalMetric(c, 3, 6).apply(x, y);
+		assertTrue(distance(multiply(a, x), y) < .03);
+	}
+
+	@Test
+	void multigridAgreesWithDenseSolver() {
+		CurveNetwork c = blob(500);
+		double[] g = new double[2 * c.n];
+		new TangentPointEnergy(3, 6).addGradient(c, g);
+		for (List<Constraint> list : List.of(List.of(Constraints.barycenter(), Constraints.edgeLengths()),
+				List.of(Constraints.totalLength()), List.of(Constraints.pin(3, 77, 200), Constraints.pinTangents(3)))) {
+			ConstraintSet set = new ConstraintSet(list);
+			set.captureTargets(c);
+			double[] stiffness = new double[c.n];
+			Obstacles.circle(0, 0, 2.2, 3, 1).addStiffness(c, stiffness);
+			MetricSolver dense = new DenseSolver(c, set, 3, 6, stiffness);
+			MetricSolver fast = new MultigridSolver(c, set, 3, 6, 1e-3, stiffness);
+			assertEquals(0, distance(dense.gradient(g), fast.gradient(g)), .02);
+			double[] phi = new Random(1).doubles(set.rows(c), -1e-3, 1e-3).toArray();
+			assertEquals(0, distance(dense.correction(phi), fast.correction(phi)), .02);
+			double[] reached = set.jacobian(c).times(fast.correction(phi));
+			assertTrue(distance(phi, reached) < 1e-9);
+		}
+	}
+
+	@Test
+	void denseSolverSatisfiesTheSaddlePointSystem() {
+		CurveNetwork c = blob(80);
+		ConstraintSet set = new ConstraintSet(List.of(Constraints.barycenter(), Constraints.edgeLengths()));
+		set.captureTargets(c);
+		double[] g = new double[2 * c.n];
+		new TangentPointEnergy(3, 6).addGradient(c, g);
+		double[] x = new DenseSolver(c, set, 3, 6, new double[c.n]).gradient(g);
+		SparseRows b = set.jacobian(c);
+		for (double r : b.times(x)) {
+			assertEquals(0, r, 1e-12);
+		}
+		// g - A x must be a combination of constraint rows, so projecting those out leaves nothing.
+		double[] r = multiply(SobolevMetric.gram(c, 3, 6), x);
+		for (int i = 0; i < r.length; i++) {
+			r[i] = g[i] - r[i];
+		}
+		double[] y = b.times(r);
+		new SparseCholesky(b, 2 * c.n).solve(y);
+		b.addTransposeTimes(y, -1, r);
+		for (double v : r) {
+			assertEquals(0, v, 1e-8);
+		}
+	}
+
+	/** Without the walls' stiffness in the metric this takes steps of 1e-6 and goes nowhere. */
+	@Test
+	void compressedLineBuckles() {
+		for (RepulsiveFlow.Solver solver : RepulsiveFlow.Solver.values()) {
+			int n = 100;
+			double[] xy = new double[2 * n];
+			for (int i = 0; i < n; i++) {
+				double t = i / (n - 1.0);
+				xy[2 * i] = .9 * (2 * t - 1);
+				xy[2 * i + 1] = .02 * Math.sin(Math.PI * t);
+			}
+			RepulsiveFlow flow = new RepulsiveFlow(CurveNetwork.polyline(xy), 3, 6).solver(solver)
+					.add(Constraints.edgeLengths()).add(Obstacles.circle(0, 0, 1, 3, 1));
+			double before = flow.energy();
+			flow.run(20);
+			assertTrue(flow.energy() < .7 * before, solver + ": " + flow.energy() + " from " + before);
+		}
+	}
+
+	@Test
+	void redundantConstraintsAreHarmless() {
+		CurveNetwork c = blob(40);
+		RepulsiveFlow flow = new RepulsiveFlow(c, 3, 6).add(Constraints.edgeLengths()).add(Constraints.totalLength())
+				.add(Constraints.pin(0, 1));
+		double before = flow.energy();
+		flow.run(10);
+		assertTrue(flow.energy() < before / 2);
+	}
+
+	@Test
+	void collisionTimes() {
+		int[] edges = { 0, 1, 2, 3 };
+		double[] from = { 0, 0, 2, 0, 1, 1, 1, 3 }, down = { 0, 0, 2, 0, 1, -1, 1, 1 }, up = { 0, 0, 2, 0, 1, 2, 1, 4 };
+		assertEquals(.5, Collisions.firstContact(from, down, edges), 1e-12);
+		assertEquals(Double.POSITIVE_INFINITY, Collisions.firstContact(from, up, edges));
+		assertEquals(.25, Collisions.firstContact(new double[] { 0, 0, 1, 0 }, new double[] { 0, 4, 1, 4 },
+				new int[] { 0, 1 }, new double[] { .5, 1, .5, 9 }, new int[] { 0, 1 }), 1e-12);
+		assertFalse(Collisions.touches(blob(100)));
+		assertTrue(Collisions.touches(new CurveNetwork(new double[] { 0, 0, 1, 1, 0, 1, 1, 0 }, new int[] { 0, 1, 2, 3 })));
+	}
+
+	@Test
+	void subdivisionKeepsShapeAndVertexNumbers() {
+		CurveNetwork c = GradientTest.graph(), s = c.subdivide();
+		assertEquals(c.n + c.m, s.n);
+		assertEquals(c.totalLength(), s.totalLength(), 1e-12);
+		for (int v = 0; v < c.n; v++) {
+			assertEquals(c.x(v), s.x(v));
+			assertEquals(c.degree(v), s.degree(v));
+		}
+	}
+
+	@Test
+	void growsAndSubdivides() {
+		RepulsiveFlow flow = new RepulsiveFlow(blob(60), 3, 6).add(Constraints.barycenter()).add(Constraints.edgeLengths())
+				.growTo(2.5).growthRate(.03).subdivisions(1);
+		CurveNetwork original = flow.curve();
+		double length = original.totalLength();
+		for (int i = 0; i < 300 && flow.growing(); i++) {
+			flow.step();
+		}
+		assertFalse(flow.growing());
+		assertEquals(2.5, flow.curve().totalLength() / length, 1e-2);
+		assertNotEquals(original.vertexCount(), flow.curve().vertexCount());
+	}
+}
