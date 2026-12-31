@@ -1,10 +1,13 @@
 package com.github.micycle1.repulsivecurves;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 
@@ -53,6 +56,65 @@ class SolverTest {
 			assertTrue(distance(exact, fast) < .02);
 			assertEquals(1, e.evaluate(c, BodyTree.ofVertices(c), 0, opened) / value, 1e-12);
 			assertTrue(distance(exact, opened) < 1e-12);
+		}
+	}
+
+	@Test
+	void vertexTreeKeepsRightFirstTraversalAndRefreshesBounds() {
+		CurveNetwork c = blob(137);
+		BodyTree tree = BodyTree.ofVertices(c);
+		double[] xy = c.positions();
+		for (int i = 0; i < xy.length; i += 2) {
+			xy[i] *= 1.5;
+		}
+		c.setPositions(xy);
+		tree.updateVertices(c);
+		for (int k = 0; k < tree.nodeCount; k++) {
+			if (tree.left[k] >= 0) {
+				assertEquals(k + 1, tree.right[k]);
+				assertEquals(k + 2 * tree.size(tree.right[k]), tree.left[k]);
+			}
+			double dx = tree.maxX[k] - tree.minX[k], dy = tree.maxY[k] - tree.minY[k];
+			assertEquals(dx * dx + dy * dy, tree.diagonalSquared(k));
+		}
+	}
+
+	@Test
+	void multigridScratchDoesNotAliasInputsOrPreviousResults() {
+		CurveNetwork c = blob(257);
+		ConstraintSet set = new ConstraintSet(List.of(Constraints.barycenter(), Constraints.edgeLengths()));
+		MetricSolver solver = new MultigridSolver(c, set, 3, 6, 1e-3, new double[c.n]);
+		double[] g = new Random(1).doubles(2 * c.n, -1, 1).toArray();
+		double[] phi = new Random(2).doubles(set.rows(c), -1e-3, 1e-3).toArray();
+		double[] originalG = g.clone(), originalPhi = phi.clone();
+		double[] gradient = solver.gradient(g), expected = gradient.clone();
+		solver.correction(phi);
+		assertArrayEquals(expected, solver.gradient(g));
+		assertArrayEquals(expected, gradient);
+		assertArrayEquals(originalG, g);
+		assertArrayEquals(originalPhi, phi);
+	}
+
+	@Test
+	void nearPairsUseTheOppositeEdgeLengthInEachDirection() {
+		// Four edges fit in one diagonal block, so all non-adjacent interactions are exact.
+		CurveNetwork c = CurveNetwork.loop(0, 0, 3, 0, 2, 1, 0, 2);
+		double[] x = new Random(4).doubles(2 * c.n, -1, 1).toArray(), y = new double[x.length];
+		new HierarchicalMetric(c, 3, 6).apply(x, y);
+		assertTrue(distance(multiply(SobolevMetric.gram(c, 3, 6), x), y) < 1e-12);
+	}
+
+	@Test
+	void hierarchicalMetricIsSymmetricAcrossBlocks() {
+		for (CurveNetwork c : List.of(GradientTest.graph(), blob(513))) {
+			HierarchicalMetric metric = new HierarchicalMetric(c, 2, 4.5);
+			Random random = new Random(5);
+			double[] x = random.doubles(2 * c.n, -1, 1).toArray(), y = random.doubles(2 * c.n, -1, 1).toArray();
+			double[] ax = new double[x.length], ay = new double[x.length];
+			metric.apply(x, ax);
+			metric.apply(y, ay);
+			double lhs = MultigridSolver.dot(x, ay), rhs = MultigridSolver.dot(y, ax);
+			assertEquals(lhs, rhs, 1e-12 * Math.max(1, Math.abs(lhs)));
 		}
 	}
 
@@ -209,6 +271,71 @@ class SolverTest {
 		for (int v = 0; v < c.n; v++) {
 			assertEquals(c.x(v), s.x(v));
 			assertEquals(c.degree(v), s.degree(v));
+		}
+	}
+
+	@Test
+	void exactStepReusesAcceptedEnergy() {
+		class Counter implements Potential {
+			final List<double[]> evaluated = new ArrayList<>();
+
+			@Override
+			public double value(CurveNetwork c) {
+				evaluated.add(c.positions());
+				return 1;
+			}
+
+			@Override
+			public void addGradient(CurveNetwork c, double[] gradient) {
+			}
+		}
+		Counter counter = new Counter();
+		RepulsiveFlow flow = new RepulsiveFlow(blob(60), 3, 6).barnesHut(0).add(counter);
+		RepulsiveFlow.Step step = flow.step();
+		assertTrue(step.moving());
+		double[] accepted = flow.curve().positions();
+		assertEquals(1, counter.evaluated.stream().filter(x -> Arrays.equals(x, accepted)).count());
+		assertEquals(flow.energy(), step.energy());
+	}
+
+	@Test
+	void earlyExitReportsEnergyOfRestoredCurve() {
+		for (double theta : new double[] { 0, .25 }) {
+			RepulsiveFlow flow = new RepulsiveFlow(blob(150), 3, 6).barnesHut(theta).add(new Potential() {
+				@Override
+				public double value(CurveNetwork c) {
+					return 0;
+				}
+
+				@Override
+				public void addGradient(CurveNetwork c, double[] gradient) {
+				}
+
+				@Override
+				public double firstContact(CurveNetwork c, double[] from, double[] to) {
+					return 0;
+				}
+			}).tolerances(1e-4, 0);
+			RepulsiveFlow.Step last = flow.run(10);
+			assertEquals(5, last.iteration());
+			assertEquals(RepulsiveFlow.Status.STUCK, last.status());
+			assertEquals(flow.energy(), last.energy());
+		}
+	}
+
+	@Test
+	void batchedFlowReportsTheSameLastStep() {
+		for (double theta : new double[] { 0, .25 }) {
+			RepulsiveFlow batch = new RepulsiveFlow(blob(80), 3, 6).barnesHut(theta).growTo(1.2);
+			RepulsiveFlow single = new RepulsiveFlow(blob(80), 3, 6).barnesHut(theta).growTo(1.2);
+			RepulsiveFlow.Step last = batch.run(5);
+			assertEquals(5, last.iteration());
+			for (int i = 1; i < last.iteration(); i++) {
+				single.step();
+			}
+			assertEquals(single.step(), last);
+			assertArrayEquals(single.curve().positions(), batch.curve().positions());
+			assertEquals(batch.energy(), last.energy());
 		}
 	}
 

@@ -19,7 +19,6 @@ public final class TangentPointEnergy {
 
 	/** Below this, a displacement counts as parallel to the tangent. Same cutoff as the original. */
 	private static final double PARALLEL_EPS2 = 1e-20;
-	private static final ThreadLocal<int[]> STACK = ThreadLocal.withInitial(() -> new int[64]);
 
 	final double alpha, beta;
 	private final Power powAlpha, powBeta;
@@ -163,11 +162,7 @@ public final class TangentPointEnergy {
 		}
 
 		void traverse(BodyTree t, double theta2) {
-			int[] stack = STACK.get();
-			int top = 0;
-			stack[top++] = 0;
-			while (top > 0) {
-				int k = stack[--top];
+			for (int k = 0; k < t.nodeCount; k++) {
 				if (t.left[k] < 0) {
 					int j = t.perm[t.first[k]];
 					if (j != i) {
@@ -183,13 +178,8 @@ public final class TangentPointEnergy {
 					if (gradient && t.tangentMass[k] > 0) {
 						addReverse(dx, dy, r2, denominator, t.tangentMass[k], t.sxx[k], t.sxy[k], t.syy[k]);
 					}
-				} else {
-					if (top + 2 > stack.length) {
-						stack = java.util.Arrays.copyOf(stack, 2 * stack.length);
-						STACK.set(stack);
-					}
-					stack[top++] = t.left[k];
-					stack[top++] = t.right[k];
+					// Skip both children and their descendants. The loop increment skips the node itself.
+					k += 2 * (t.size(k) - 1);
 				}
 			}
 		}

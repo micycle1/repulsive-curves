@@ -21,7 +21,7 @@ final class HierarchicalMetric {
 	private final BodyTree tree;
 	private final Power power;
 	private final double[] ones; // the kernel applied to the constant one
-	// Reused by successive products on this level. Only down accumulates into old entries.
+	// Reused by successive products on this level. Each pass overwrites every entry.
 	private final double[] up, down, v, kv;
 	/** Optional extra cost of translation; see {@link SobolevMetric#translationCost}. */
 	private double translationCost;
@@ -67,39 +67,60 @@ final class HierarchicalMetric {
 				near.add(i, j);
 			} else {
 				pairs.add(tree.left[i], tree.left[j]);
-				pairs.add(tree.left[i], tree.right[j]);
+				// On the diagonal the two cross blocks are transposes. Visit just one of them.
+				if (i != j) {
+					pairs.add(tree.left[i], tree.right[j]);
+				}
 				pairs.add(tree.right[i], tree.left[j]);
 				pairs.add(tree.right[i], tree.right[j]);
 			}
 		}
 
+		buildFar(far);
+		buildNear(near);
+	}
+
+	private void buildFar(IntList far) {
 		farStart = new int[tree.nodeCount + 1];
-		for (int k = 0; k < far.size; k += 2) {
+		for (int k = 0; k < far.size; k++) {
 			farStart[far.a[k] + 1]++;
 		}
 		for (int k = 0; k < tree.nodeCount; k++) {
 			farStart[k + 1] += farStart[k];
 		}
-		farNode = new int[far.size / 2];
-		farHigh = new double[far.size / 2];
-		farLow = new double[far.size / 2];
+		farNode = new int[far.size];
+		farHigh = new double[far.size];
+		farLow = new double[far.size];
 		int[] fill = farStart.clone();
+		// Replace each node pair with its two output slots. Each parallel task owns both slots.
 		for (int k = 0; k < far.size; k += 2) {
-			farNode[fill[far.a[k]]++] = far.a[k + 1];
+			int i = far.a[k], j = far.a[k + 1];
+			int a = fill[i]++, b = fill[j]++;
+			farNode[a] = j;
+			farNode[b] = i;
+			far.a[k] = a;
+			far.a[k + 1] = b;
 		}
-		Parallel.range(tree.nodeCount, 100.0 * farNode.length, i -> {
-			for (int k = farStart[i]; k < farStart[i + 1]; k++) {
-				farHigh[k] = kernel(i, farNode[k]);
-				farLow[k] = farHigh[k] * lowOverHigh(i, farNode[k]);
-			}
+		Parallel.range(far.size / 2, 50.0 * far.size, pair -> {
+			int a = far.a[2 * pair], b = far.a[2 * pair + 1];
+			int i = farNode[b], j = farNode[a];
+			farHigh[a] = farHigh[b] = kernel(i, j);
+			farLow[a] = farLow[b] = farHigh[a] * lowOverHigh(i, j);
 		});
+	}
 
+	private void buildNear(IntList near) {
 		int m = c.m;
 		nearStart = new int[m + 1];
 		for (int k = 0; k < near.size; k += 2) {
 			int i = near.a[k], j = near.a[k + 1];
 			for (int p = tree.first[i]; p < tree.last[i]; p++) {
-				nearStart[tree.perm[p] + 1] += tree.size(j);
+				nearStart[tree.perm[p] + 1] += i == j ? tree.size(i) - 1 : tree.size(j);
+			}
+			if (i != j) {
+				for (int q = tree.first[j]; q < tree.last[j]; q++) {
+					nearStart[tree.perm[q] + 1] += tree.size(i);
+				}
 			}
 		}
 		for (int e = 0; e < m; e++) {
@@ -108,25 +129,33 @@ final class HierarchicalMetric {
 		nearEdge = new int[nearStart[m]];
 		nearHigh = new double[nearStart[m]];
 		nearLow = new double[nearStart[m]];
-		fill = nearStart.clone();
+		int[] fill = nearStart.clone(), slots = new int[nearEdge.length];
+		int count = 0;
 		for (int k = 0; k < near.size; k += 2) {
 			int i = near.a[k], j = near.a[k + 1];
 			for (int p = tree.first[i]; p < tree.last[i]; p++) {
 				int s = tree.perm[p];
-				for (int q = tree.first[j]; q < tree.last[j]; q++) {
-					nearEdge[fill[s]++] = tree.perm[q];
+				for (int q = i == j ? p + 1 : tree.first[j]; q < tree.last[j]; q++) {
+					int t = tree.perm[q], a = fill[s]++, b = fill[t]++;
+					nearEdge[a] = t;
+					nearEdge[b] = s;
+					slots[count++] = a;
+					slots[count++] = b;
 				}
 			}
 		}
-		Parallel.range(m, 100.0 * nearEdge.length, s -> {
-			for (int k = nearStart[s]; k < nearStart[s + 1]; k++) {
-				int t = nearEdge[k];
-				if (!c.sameOrAdjacent(s, t)) {
-					double dx = tree.x[s] - tree.x[t], dy = tree.y[s] - tree.y[t], r2 = dx * dx + dy * dy;
-					double cs = c.etx[s] * dy - c.ety[s] * dx, ct = c.etx[t] * dy - c.ety[t] * dx;
-					nearHigh[k] = c.len[t] / power.ofSquare(r2);
-					nearLow[k] = nearHigh[k] * 0.5 * (cs * cs + ct * ct) / (r2 * r2);
-				}
+		Parallel.range(count / 2, 50.0 * count, pair -> {
+			int a = slots[2 * pair], b = slots[2 * pair + 1];
+			int s = nearEdge[b], t = nearEdge[a];
+			if (!c.sameOrAdjacent(s, t)) {
+				double dx = tree.x[s] - tree.x[t], dy = tree.y[s] - tree.y[t], r2 = dx * dx + dy * dy;
+				double cs = c.etx[s] * dy - c.ety[s] * dx, ct = c.etx[t] * dy - c.ety[t] * dx;
+				// The kernel is symmetric, but each direction carries the other edge's length.
+				double denominator = power.ofSquare(r2), cross = cs * cs + ct * ct;
+				nearHigh[a] = c.len[t] / denominator;
+				nearHigh[b] = c.len[s] / denominator;
+				nearLow[a] = nearHigh[a] * 0.5 * cross / (r2 * r2);
+				nearLow[b] = nearHigh[b] * 0.5 * cross / (r2 * r2);
 			}
 		});
 	}
@@ -155,39 +184,57 @@ final class HierarchicalMetric {
 	/** For each edge s, the sum over t of kernel(s, t) len(t) v(t), by a pass up the tree, across, and down again. */
 	private void kernelProduct(double[] out) {
 		int nodes = tree.nodeCount;
-		Arrays.fill(down, 0);
+		// Unroll the six channels on the serial passes up and down the tree.
 		for (int k = nodes - 1; k >= 0; k--) {
 			if (tree.left[k] < 0) {
 				int e = tree.perm[tree.first[k]];
-				for (int q = 0; q < CH; q++) {
-					up[CH * k + q] = c.len[e] * v[CH * e + q];
-				}
+				int i = CH * k, j = CH * e;
+				double len = c.len[e];
+				up[i] = len * v[j];
+				up[i + 1] = len * v[j + 1];
+				up[i + 2] = len * v[j + 2];
+				up[i + 3] = len * v[j + 3];
+				up[i + 4] = len * v[j + 4];
+				up[i + 5] = len * v[j + 5];
 			} else {
-				for (int q = 0; q < CH; q++) {
-					up[CH * k + q] = up[CH * tree.left[k] + q] + up[CH * tree.right[k] + q];
-				}
+				int i = CH * k, l = CH * tree.left[k], r = CH * tree.right[k];
+				up[i] = up[l] + up[r];
+				up[i + 1] = up[l + 1] + up[r + 1];
+				up[i + 2] = up[l + 2] + up[r + 2];
+				up[i + 3] = up[l + 3] + up[r + 3];
+				up[i + 4] = up[l + 4] + up[r + 4];
+				up[i + 5] = up[l + 5] + up[r + 5];
 			}
 		}
-		Parallel.chunks(nodes, 64, 12.0 * farNode.length, (from, to) -> {
-			for (int i = from; i < to; i++) {
+		// Far and near sums have disjoint outputs. Compute both before propagating the far sums to the leaves.
+		// On coarse levels the cost of launching parallel tasks outweighs these short sums.
+		double work = 12.0 * (farNode.length + nearEdge.length);
+		Parallel.chunks(nodes + c.m, 64, work < 300_000 ? 0 : work, (from, to) -> {
+			for (int i = from; i < Math.min(nodes, to); i++) {
 				accumulate(farStart[i], farStart[i + 1], farNode, farHigh, farLow, up, down, CH * i);
+			}
+			for (int s = Math.max(0, from - nodes); s < to - nodes; s++) {
+				accumulate(nearStart[s], nearStart[s + 1], nearEdge, nearHigh, nearLow, v, out, CH * s);
 			}
 		});
 		for (int k = 0; k < nodes; k++) {
 			if (tree.left[k] < 0) {
-				System.arraycopy(down, CH * k, out, CH * tree.perm[tree.first[k]], CH);
+				int o = CH * tree.perm[tree.first[k]];
+				add(out, o, down, CH * k);
 			} else {
-				for (int q = 0; q < CH; q++) {
-					down[CH * tree.left[k] + q] += down[CH * k + q];
-					down[CH * tree.right[k] + q] += down[CH * k + q];
-				}
+				add(down, CH * tree.left[k], down, CH * k);
+				add(down, CH * tree.right[k], down, CH * k);
 			}
 		}
-		Parallel.chunks(c.m, 64, 12.0 * nearEdge.length, (from, to) -> {
-			for (int s = from; s < to; s++) {
-				accumulate(nearStart[s], nearStart[s + 1], nearEdge, nearHigh, nearLow, v, out, CH * s);
-			}
-		});
+	}
+
+	private static void add(double[] to, int i, double[] from, int j) {
+		to[i] += from[j];
+		to[i + 1] += from[j + 1];
+		to[i + 2] += from[j + 2];
+		to[i + 3] += from[j + 3];
+		to[i + 4] += from[j + 4];
+		to[i + 5] += from[j + 5];
 	}
 
 	private static void accumulate(int from, int to, int[] index, double[] high, double[] low, double[] in, double[] out,
@@ -203,12 +250,12 @@ final class HierarchicalMetric {
 			e += h * in[i + 4];
 			q += l * in[i + 5];
 		}
-		out[o] += a;
-		out[o + 1] += b;
-		out[o + 2] += p;
-		out[o + 3] += d;
-		out[o + 4] += e;
-		out[o + 5] += q;
+		out[o] = a;
+		out[o + 1] = b;
+		out[o + 2] = p;
+		out[o + 3] = d;
+		out[o + 4] = e;
+		out[o + 5] = q;
 	}
 
 	/** Applies the metric to an interleaved vector. */

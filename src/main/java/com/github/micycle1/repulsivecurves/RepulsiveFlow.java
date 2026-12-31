@@ -181,20 +181,37 @@ public final class RepulsiveFlow {
 
 	/** Takes steps until the flow converges, gets stuck five times in a row, or reaches the limit. */
 	public Step run(int maxSteps) {
-		Step last = null;
 		int stuck = 0;
 		for (int i = 0; i < maxSteps; i++) {
-			last = step();
-			stuck = last.status() == Status.STUCK ? stuck + 1 : 0;
-			if (stuck >= 5 || (last.status() == Status.CONVERGED && !growing())) {
-				break;
+			Advance result = advance();
+			Status status = result.status;
+			stuck = status == Status.STUCK ? stuck + 1 : 0;
+			if (i + 1 == maxSteps || stuck >= 5 || (status == Status.CONVERGED && !growing())) {
+				// Only the returned step needs a report. Measure it before subdivision changes the curve.
+				double value = result.energy;
+				if (Double.isNaN(value)) {
+					value = energy();
+				}
+				return new Step(iteration, status, value, lastStepSize, violation(), maybeSubdivide());
 			}
+			maybeSubdivide();
 		}
-		return last;
+		return null;
 	}
 
 	/** Takes one step. */
 	public Step step() {
+		return run(1);
+	}
+
+	// NaN means the energy at the accepted positions still needs a fresh evaluation for reporting.
+	private record Advance(Status status, double energy) {
+	}
+
+	private record Projection(double step, double energy) {
+	}
+
+	private Advance advance() {
 		if (constraints == null) {
 			start();
 		}
@@ -233,12 +250,12 @@ public final class RepulsiveFlow {
 		// Growing raises the energy, which is accepted. The original keeps pushing its target even if the curve cannot
 		// follow; here the target waits, and the curve relaxes for a step at its present length to make room.
 		boolean grown = false;
-		double projected = Double.NaN;
+		Projection projected = null;
 		if (growing()) {
 			double[] targets = constraints.targets();
 			if (advanceLength()) {
 				projected = project(before, gradient, step, 3, metric, Double.POSITIVE_INFINITY, tree);
-				grown = !Double.isNaN(projected);
+				grown = projected != null;
 				if (grown) {
 					growthStep = Math.min(maxGrowthStep, 1.5 * growthStep);
 				} else {
@@ -250,16 +267,15 @@ public final class RepulsiveFlow {
 		if (!grown && step > 0) {
 			projected = project(before, gradient, step, 10, metric, initialEnergy, tree);
 		}
-		if (Double.isNaN(projected)) {
+		if (projected == null) {
 			curve.setPositions(before);
-			projected = 0;
+			// The parallel exact gradient sums pairs in a different order from the value-only evaluator.
+			projected = new Projection(0, tree == null ? Double.NaN : initialEnergy);
 		}
-		step = projected;
-		double finalEnergy = energy(tree());
+		step = projected.step;
 		lastStepSize = step;
 		Status status = slope < convergence ? Status.CONVERGED : step > MIN_STEP || grown ? Status.MOVED : Status.STUCK;
-		double violation = violation();
-		return new Step(iteration, status, finalEnergy, step, violation, maybeSubdivide());
+		return new Advance(status, projected.energy);
 	}
 
 	private void start() {
@@ -343,26 +359,32 @@ public final class RepulsiveFlow {
 	}
 
 	/**
-	 * Returns the curve to its constraints after a step, shortening the step if that is what it takes. Returns the
-	 * length of the step, or NaN if there is no acceptable one.
+	 * Returns the curve to its constraints after a step, shortening it as needed. Returns null if no step is acceptable.
 	 */
-	private double project(double[] from, double[] gradient, double step, int attempts, MetricSolver metric,
+	private Projection project(double[] from, double[] gradient, double step, int attempts, MetricSolver metric,
 			double maxEnergy, BodyTree tree) {
 		for (int attempt = 0; attempt < attempts; attempt++) {
 			moveTo(from, gradient, step);
 			for (int newton = 0; newton < 3; newton++) {
 				correct(metric);
 				if (violation() < allowed()) {
-					if (!collides(from, curve.xy)
-							&& (maxEnergy == Double.POSITIVE_INFINITY || currentEnergy(tree) <= maxEnergy)) {
-						return step;
+					if (collides(from, curve.xy)) {
+						break;
+					}
+					if (maxEnergy == Double.POSITIVE_INFINITY) {
+						return new Projection(step, Double.NaN);
+					}
+					double value = currentEnergy(tree);
+					if (value <= maxEnergy) {
+						// A refitted Barnes-Hut tree can differ from a fresh tree at the accepted positions.
+						return new Projection(step, tree == null ? value : Double.NaN);
 					}
 					break; // the original accepts these
 				}
 			}
 			step /= 2;
 		}
-		return Double.NaN;
+		return null;
 	}
 
 	private double currentEnergy(BodyTree tree) {

@@ -21,6 +21,13 @@ final class Power {
 
 	/** Returns {@code sqrt(squared)^exponent}. */
 	double ofSquare(double squared) {
+		// The default energy evaluates both powers for every interaction.
+		if (half == 3) {
+			return squared * squared * squared;
+		}
+		if (half == 1.5) {
+			return squared * Math.sqrt(squared);
+		}
 		if (whole < 0) {
 			if (half == 7.0 / 6) { // Sobolev metric for (alpha, beta) = (3, 6)
 				return squared * Math.cbrt(Math.sqrt(squared));

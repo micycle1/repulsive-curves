@@ -45,10 +45,14 @@ final class SparseRows {
 
 	double[] times(double[] x) {
 		double[] y = new double[rows];
+		times(x, y);
+		return y;
+	}
+
+	void times(double[] x, double[] y) {
 		for (int r = 0; r < rows; r++) {
 			y[r] = dot(r, x);
 		}
-		return y;
 	}
 
 	/** y += a * M^t x */

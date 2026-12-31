@@ -42,7 +42,9 @@ final class MultigridSolver implements MetricSolver {
 
 	@Override
 	public double[] gradient(double[] g) {
-		return solve(levels.get(0).project(g));
+		double[] r = g.clone();
+		levels.get(0).projectInPlace(r);
+		return solve(r);
 	}
 
 	@Override
@@ -53,7 +55,9 @@ final class MultigridSolver implements MetricSolver {
 		top.gram.solve(y);
 		double[] x = new double[2 * top.curve.n];
 		top.b.addTransposeTimes(y, 1, x);
-		double[] v = solve(top.project(top.applyMetric(x)));
+		double[] r = new double[x.length];
+		top.apply(x, r);
+		double[] v = solve(r);
 		for (int i = 0; i < x.length; i++) {
 			x[i] -= v[i];
 		}
@@ -66,15 +70,15 @@ final class MultigridSolver implements MetricSolver {
 	 * The original runs plain V-cycles until the largest entry of the residual is small. That says little about the error
 	 * in the metric's own norm, which can still be 45% at that point, and which is what the line search feels.
 	 */
-	private double[] solve(double[] b) {
-		double[] x = new double[b.length];
-		double[] r = b.clone();
+	private double[] solve(double[] r) {
+		double[] x = new double[r.length];
 		double[] z = cycle(0, r);
 		double[] p = z.clone();
 		double rz = dot(r, z), stop = tolerance * tolerance * rz;
 		Level top = levels.get(0);
 		for (int i = 0; i < MAX_ITERATIONS && rz > stop && rz > 0; i++) {
-			double[] ap = top.apply(p);
+			double[] ap = top.product;
+			top.apply(p, ap);
 			double a = rz / dot(p, ap);
 			double[] previous = r.clone();
 			for (int k = 0; k < x.length; k++) {
@@ -105,13 +109,19 @@ final class MultigridSolver implements MetricSolver {
 			return x;
 		}
 		Level below = levels.get(l + 1);
-		double[] r = below.project(here.down.restrict(fineResidual));
+		double[] r = here.down.restrict(fineResidual);
+		below.projectInPlace(r);
 		double[] coarse = cycle(l + 1, r);
-		double[] dx = here.project(here.down.prolong(coarse));
+		double[] dx = here.down.prolong(coarse);
+		here.projectInPlace(dx);
 		for (int i = 0; i < x.length; i++) {
 			x[i] += dx[i];
 		}
-		smooth(here, b, x, residual(here, b, x));
+		here.apply(x, fineResidual);
+		for (int i = 0; i < b.length; i++) {
+			fineResidual[i] = b[i] - fineResidual[i];
+		}
+		smooth(here, b, x, fineResidual);
 		return x;
 	}
 
@@ -120,7 +130,8 @@ final class MultigridSolver implements MetricSolver {
 		double[] p = r.clone();
 		double rr = dot(r, r), stop = 1e-30 * dot(b, b);
 		for (int i = 0; i < SMOOTHING && rr > stop; i++) {
-			double[] ap = level.apply(p);
+			double[] ap = level.product;
+			level.apply(p, ap);
 			double pap = dot(p, ap);
 			if (!(pap > 0)) {
 				break;
@@ -138,14 +149,6 @@ final class MultigridSolver implements MetricSolver {
 		}
 	}
 
-	private static double[] residual(Level level, double[] b, double[] x) {
-		double[] r = level.apply(x);
-		for (int i = 0; i < r.length; i++) {
-			r[i] = b[i] - r[i];
-		}
-		return r;
-	}
-
 	static double dot(double[] a, double[] b) {
 		double s = 0;
 		for (int i = 0; i < a.length; i++) {
@@ -160,6 +163,8 @@ final class MultigridSolver implements MetricSolver {
 		final HierarchicalMetric metric;
 		final SparseRows b;
 		final ConstraintGram gram;
+		// Scratch for the current search direction and the projection's Lagrange multipliers.
+		final double[] product, multipliers;
 		final double[] stiffness;
 		Coarsening down;
 
@@ -173,29 +178,24 @@ final class MultigridSolver implements MetricSolver {
 			}
 			b = constraints.jacobian(curve);
 			gram = ConstraintGram.factor(curve, constraints, b);
+			product = new double[2 * curve.n];
+			multipliers = new double[b.rows];
 		}
 
 		/** Orthogonal projection onto the null space of the constraints: x - B^t (B B^t)^-1 B x. */
-		double[] project(double[] x) {
-			double[] y = b.times(x);
-			gram.solve(y);
-			double[] r = x.clone();
-			b.addTransposeTimes(y, -1, r);
-			return r;
+		void projectInPlace(double[] x) {
+			b.times(x, multipliers);
+			gram.solve(multipliers);
+			b.addTransposeTimes(multipliers, -1, x);
 		}
 
-		double[] applyMetric(double[] x) {
-			double[] r = new double[x.length];
+		/** Applies the metric and projects the result onto the constraint null space. */
+		void apply(double[] x, double[] r) {
 			metric.apply(x, r);
 			for (int i = 0; i < r.length; i++) {
 				r[i] += stiffness[i >> 1] * x[i];
 			}
-			return r;
-		}
-
-		/** Search directions and prolongated corrections are already in the constraint null space. */
-		double[] apply(double[] x) {
-			return project(applyMetric(x));
+			projectInPlace(r);
 		}
 	}
 }

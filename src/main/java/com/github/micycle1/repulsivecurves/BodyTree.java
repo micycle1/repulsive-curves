@@ -3,8 +3,8 @@ package com.github.micycle1.repulsivecurves;
 import java.util.Arrays;
 
 /**
- * Bounding volume hierarchy over tangent-points (position + tangent + mass), stored as flat arrays in preorder, so that
- * children always have larger indices than their parent.
+ * Bounding volume hierarchy over tangent-points (position + tangent + mass), stored in right-first preorder.
+ * Each subtree occupies 2 * size - 1 consecutive slots, so a traversal can skip it without a stack.
  * <p>
  * The original splits on six axes (position and tangent in 3D); in the plane there are four. Each node also stores the
  * second moment of its tangents instead of their average. A strand and its neighbour running the other way have
@@ -30,7 +30,7 @@ final class BodyTree {
 	/** Mean of T T^t over the node. */
 	final double[] sxx, sxy, syy;
 	final double[] minX, minY, maxX, maxY;
-	private final double[] keys;
+	private final double[] keys, diagonal2;
 
 	BodyTree(double[] x, double[] y, double[] tx, double[] ty, double[] mass, boolean[] noTangent, double[] hx,
 			double[] hy, boolean splitTangents, int firstAxis) {
@@ -64,6 +64,7 @@ final class BodyTree {
 		maxX = new double[size];
 		maxY = new double[size];
 		keys = new double[n];
+		diagonal2 = new double[size];
 		if (n > 0) {
 			build(0, n, firstAxis, splitTangents ? 4 : 2);
 			refresh();
@@ -128,8 +129,8 @@ final class BodyTree {
 		if (mid < 0) { // all bodies coincide
 			mid = (lo + hi) >>> 1;
 		}
-		left[node] = build(lo, mid, axis, axes);
 		right[node] = build(mid, hi, axis, axes);
+		left[node] = build(lo, mid, axis, axes);
 		return node;
 	}
 
@@ -201,6 +202,8 @@ final class BodyTree {
 				maxX[k] = Math.max(maxX[l], maxX[r]);
 				maxY[k] = Math.max(maxY[l], maxY[r]);
 			}
+			double dx = maxX[k] - minX[k], dy = maxY[k] - minY[k];
+			diagonal2[k] = dx * dx + dy * dy;
 		}
 	}
 
@@ -209,8 +212,7 @@ final class BodyTree {
 	}
 
 	double diagonalSquared(int node) {
-		double dx = maxX[node] - minX[node], dy = maxY[node] - minY[node];
-		return dx * dx + dy * dy;
+		return diagonal2[node];
 	}
 
 	double diagonal(int node) {
