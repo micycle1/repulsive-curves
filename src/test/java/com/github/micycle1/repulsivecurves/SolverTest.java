@@ -378,6 +378,7 @@ class SolverTest {
 			RepulsiveFlow.Step last = flow.run(10);
 			assertEquals(5, last.iteration());
 			assertEquals(RepulsiveFlow.Status.STUCK, last.status());
+			assertTrue(last.slope() > 0);
 			assertEquals(flow.energy(), last.energy());
 		}
 	}
@@ -395,6 +396,21 @@ class SolverTest {
 			assertEquals(single.step(), last);
 			assertArrayEquals(single.curve().positions(), batch.curve().positions());
 			assertEquals(batch.energy(), last.energy());
+		}
+	}
+
+	@Test
+	void strictProjectionKeepsUpWithGrowth() throws IOException {
+		for (RepulsiveFlow.Solver solver : List.of(RepulsiveFlow.Solver.DENSE, RepulsiveFlow.Solver.MULTIGRID)) {
+			CurveNetwork c = ReferenceTest.load("open50", "be36").curve();
+			double length = c.totalLength();
+			RepulsiveFlow flow = new RepulsiveFlow(c, 3, 6).solver(solver).barnesHut(0)
+					.tolerances(1e-9, 1e-4).growTo(2).growthRate(.08);
+			for (int i = 0; i < 20 && flow.growing(); i++) {
+				assertTrue(flow.step().violation() < 1e-9);
+			}
+			assertFalse(flow.growing());
+			assertEquals(2, c.totalLength() / length, 3e-6);
 		}
 	}
 

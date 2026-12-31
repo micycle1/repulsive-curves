@@ -44,9 +44,15 @@ public final class RepulsiveFlow {
 	 * @param stepSize   multiple of the Sobolev gradient that was taken
 	 * @param violation  largest remaining constraint violation
 	 * @param subdivided whether the curve was refined afterwards, so that {@link #curve()} is now a different object
+	 * @param slope      differential dotted with the projected gradient before the step, used for convergence
 	 */
 	public record Step(int iteration, Status status, double energy, double stepSize, double violation,
-			boolean subdivided) {
+			boolean subdivided, double slope) {
+		/** For callers constructing a report without gradient diagnostics. */
+		public Step(int iteration, Status status, double energy, double stepSize, double violation, boolean subdivided) {
+			this(iteration, status, energy, stepSize, violation, subdivided, Double.NaN);
+		}
+
 		public boolean moving() {
 			return status == Status.MOVED;
 		}
@@ -54,6 +60,7 @@ public final class RepulsiveFlow {
 
 	/** 0.01f in the original. */
 	private static final double ARMIJO = 0.01f;
+	private static final double DEFAULT_CONSTRAINT_TOLERANCE = 1e-4;
 	private static final double MIN_STEP = 1e-15;
 	private static final int AUTO_DENSE_LIMIT = 1000;
 
@@ -67,7 +74,7 @@ public final class RepulsiveFlow {
 	private double theta = 0.25;
 	private boolean collisionDetection = true;
 	private double multigridTolerance = 1e-2;
-	private double tolerance = 1e-4;
+	private double tolerance = DEFAULT_CONSTRAINT_TOLERANCE;
 	private double convergence = 1e-4;
 
 	private double targetLength = Double.NaN;
@@ -121,7 +128,7 @@ public final class RepulsiveFlow {
 		return this;
 	}
 
-	/** Largest constraint violation to accept, and the gradient norm at which to report convergence. */
+	/** Largest constraint violation to accept, and the threshold on the squared Sobolev norm (see {@link Step#slope()}). */
 	public RepulsiveFlow tolerances(double constraint, double convergence) {
 		this.tolerance = constraint;
 		this.convergence = convergence;
@@ -192,7 +199,7 @@ public final class RepulsiveFlow {
 				if (Double.isNaN(value)) {
 					value = energy();
 				}
-				return new Step(iteration, status, value, lastStepSize, violation(), maybeSubdivide());
+				return new Step(iteration, status, value, lastStepSize, violation(), maybeSubdivide(), result.slope);
 			}
 			maybeSubdivide();
 		}
@@ -205,7 +212,7 @@ public final class RepulsiveFlow {
 	}
 
 	// NaN means the energy at the accepted positions still needs a fresh evaluation for reporting.
-	private record Advance(Status status, double energy) {
+	private record Advance(Status status, double energy, double slope) {
 	}
 
 	private record Projection(double step, double energy) {
@@ -276,7 +283,7 @@ public final class RepulsiveFlow {
 		}
 		step = projected.step;
 		lastStepSize = step;
-		return new Advance(stepStatus(slope, convergence, step, grown), projected.energy);
+		return new Advance(stepStatus(slope, convergence, step, grown), projected.energy, slope);
 	}
 
 	private void start() {
@@ -373,22 +380,15 @@ public final class RepulsiveFlow {
 			double initialEnergy, double slope, BodyTree tree) {
 		for (int attempt = 0; attempt < attempts; attempt++) {
 			moveTo(from, gradient, step);
-			for (int newton = 0; newton < 3; newton++) {
-				correct(metric);
-				if (violation() < allowed()) {
-					if (collides(from, curve.xy)) {
-						break;
-					}
-					if (initialEnergy == Double.POSITIVE_INFINITY) {
-						return new Projection(step, Double.NaN);
-					}
-					double value = currentEnergy(tree);
-					// Correction can undo the decrease from the preliminary line search.
-					if (initialEnergy - value >= ARMIJO * step * slope) {
-						// A refitted Barnes-Hut tree can differ from a fresh tree at the accepted positions.
-						return new Projection(step, tree == null ? value : Double.NaN);
-					}
-					break; // the original accepts these
+			if (restoreConstraints(metric) && !collides(from, curve.xy)) {
+				if (initialEnergy == Double.POSITIVE_INFINITY) {
+					return new Projection(step, Double.NaN);
+				}
+				double value = currentEnergy(tree);
+				// Correction can undo the decrease from the preliminary line search.
+				if (initialEnergy - value >= ARMIJO * step * slope) {
+					// A refitted Barnes-Hut tree can differ from a fresh tree at the accepted positions.
+					return new Projection(step, tree == null ? value : Double.NaN);
 				}
 			}
 			step /= 2;
@@ -404,12 +404,35 @@ public final class RepulsiveFlow {
 	}
 
 	/** An error that is negligible for a coarse curve can exceed the edges of a fine one, so limit it relative to them. */
-	private double allowed() {
-		return Math.min(tolerance, 2e-3 * curve.totalLength() / curve.m);
+	private double allowed(double limit) {
+		return Math.min(limit, 2e-3 * curve.totalLength() / curve.m);
 	}
 
-	private void correct(MetricSolver metric) {
-		double[] dx = metric.correction(constraints.residual(curve));
+	private boolean restoreConstraints(MetricSolver metric) {
+		double[] residual = constraints.residual(curve);
+		for (int i = 0; i < 3; i++) {
+			applyCorrection(metric.correction(residual));
+			residual = constraints.residual(curve);
+			if (violation(residual) < allowed(tolerance)) {
+				return true;
+			}
+		}
+		// Backtrack large errors as usual. Only polish an otherwise acceptable trial
+		// when the caller requested tighter constraint accuracy.
+		if (tolerance >= DEFAULT_CONSTRAINT_TOLERANCE || violation(residual) >= allowed(DEFAULT_CONSTRAINT_TOLERANCE)) {
+			return false;
+		}
+		// One minimum Euclidean norm Newton correction with the current Jacobian.
+		// This leaves the Sobolev solver intact for any subsequent backtracking.
+		SparseRows b = constraints.jacobian(curve);
+		ConstraintGram.factor(curve, constraints, b).solve(residual);
+		double[] dx = new double[curve.xy.length];
+		b.addTransposeTimes(residual, 1, dx);
+		applyCorrection(dx);
+		return violation() < allowed(tolerance);
+	}
+
+	private void applyCorrection(double[] dx) {
 		for (int i = 0; i < dx.length; i++) {
 			curve.xy[i] += dx[i];
 		}
@@ -417,8 +440,12 @@ public final class RepulsiveFlow {
 	}
 
 	private double violation() {
+		return violation(constraints.residual(curve));
+	}
+
+	private static double violation(double[] residual) {
 		double v = 0;
-		for (double r : constraints.residual(curve)) {
+		for (double r : residual) {
 			v = Double.isNaN(r) ? Double.POSITIVE_INFINITY : Math.max(v, Math.abs(r));
 		}
 		return v;
