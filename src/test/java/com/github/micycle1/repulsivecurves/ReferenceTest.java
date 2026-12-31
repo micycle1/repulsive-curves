@@ -49,6 +49,55 @@ class ReferenceTest {
 		return new Reference(curve, values);
 	}
 
+	// The C++ trajectories use a frozen-mass derivative. Keep that approximation confined to the parity test.
+	private static final class OriginalBarycenter implements Constraint {
+		@Override
+		public int rows(CurveNetwork c) {
+			return 2;
+		}
+
+		@Override
+		public void values(CurveNetwork c, double[] out, int row) {
+			System.arraycopy(c.barycenter(), 0, out, row, 2);
+		}
+
+		@Override
+		public void jacobian(CurveNetwork c, Jacobian out) {
+			double length = c.totalLength();
+			for (int axis = 0; axis < 2; axis++) {
+				out.row();
+				for (int v = 0; v < c.n; v++) {
+					double w = c.mass[v] / length;
+					out.add(v, axis == 0 ? w : 0, axis == 1 ? w : 0);
+				}
+			}
+		}
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "blob60, be36, 3, 6", "blob60, bt245, 2, 4.5", "blob60, grow, 3, 6",
+			"nested64, be36, 3, 6", "open50, be36, 3, 6", "theta47, be36, 3, 6" })
+	void exactBarycenterRemainsFeasible(String shape, String run, double alpha, double beta) throws IOException {
+		CurveNetwork c = load(shape, run).curve;
+		double[] center = c.barycenter();
+		RepulsiveFlow flow = new RepulsiveFlow(c, alpha, beta).solver(RepulsiveFlow.Solver.DENSE).barnesHut(0)
+				.collisionDetection(false).add(Constraints.barycenter())
+				.add(run.equals("bt245") ? Constraints.totalLength() : Constraints.edgeLengths());
+		if (run.equals("grow")) {
+			flow.growTo(1.5);
+		}
+		for (int i = 1; i <= 10; i++) {
+			RepulsiveFlow.Step step = flow.step();
+			assertTrue(step.violation() <= 1e-4);
+			assertTrue(step.status() != RepulsiveFlow.Status.STUCK);
+			assertEquals(center[0], c.barycenter()[0], 1e-4);
+			assertEquals(center[1], c.barycenter()[1], 1e-4);
+			if (System.getProperty("verbose") != null) {
+				System.out.printf("exact %s-%s %d energy %.12g violation %.3g%n", shape, run, i, step.energy(), step.violation());
+			}
+		}
+	}
+
 	private static Scanner open(String name) {
 		InputStream in = ReferenceTest.class.getResourceAsStream("/reference/" + name);
 		return new Scanner(in, StandardCharsets.UTF_8);
@@ -86,7 +135,7 @@ class ReferenceTest {
 				.collisionDetection(false);
 		for (char k : constraints.toCharArray()) {
 			flow.add(switch (k) {
-				case 'b' -> Constraints.barycenter();
+				case 'b' -> new OriginalBarycenter();
 				case 'e' -> Constraints.edgeLengths();
 				case 't' -> Constraints.totalLength();
 				default -> Constraints.pin(IntStream.range(0, c.n).filter(v -> c.degree(v) != 2).toArray());

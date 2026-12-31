@@ -79,6 +79,18 @@ class RepulsiveCurvesTest {
 	}
 
 	@Test
+	void linesInARowDoNotGrowIntoEachOther() {
+		Geometry domain = wkt("POLYGON ((0 0, 400 0, 400 400, 0 400, 0 0))");
+		Geometry lines = wkt("MULTILINESTRING ((60 200, 190 200), (210 200, 340 200))");
+		RepulsiveCurves r = RepulsiveCurves.of(lines).inside(domain).resample(5).growTo(3).growthRate(.03).build();
+		for (int i = 0; i < 50; i++) {
+			r.step();
+			Geometry g = r.geometry();
+			assertTrue(!g.getGeometryN(0).intersects(g.getGeometryN(1)), "overlap at step " + i);
+		}
+	}
+
+	@Test
 	void resultDoesNotDependOnUnits() {
 		Geometry a = wkt("POLYGON ((0 0, 5 0, 5 5, 4 5, 4 1, 3 1, 3 4, 2 4, 2 1, 1 1, 1 5, 0 5, 0 0))");
 		AffineTransformation t = AffineTransformation.scaleInstance(256, 256).translate(8192, -4096);

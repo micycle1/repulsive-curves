@@ -252,6 +252,13 @@ class SolverTest {
 	}
 
 	@Test
+	void uphillDirectionDoesNotSignalConvergence() {
+		assertEquals(RepulsiveFlow.Status.STUCK, RepulsiveFlow.stepStatus(-1, 1e-4, 0, false));
+		assertEquals(RepulsiveFlow.Status.MOVED, RepulsiveFlow.stepStatus(-1, 1e-4, 0, true));
+		assertEquals(RepulsiveFlow.Status.CONVERGED, RepulsiveFlow.stepStatus(0, 1e-4, 0, false));
+	}
+
+	@Test
 	void collisionTimes() {
 		int[] edges = { 0, 1, 2, 3 };
 		double[] from = { 0, 0, 2, 0, 1, 1, 1, 3 }, down = { 0, 0, 2, 0, 1, -1, 1, 1 }, up = { 0, 0, 2, 0, 1, 2, 1, 4 };
@@ -261,6 +268,40 @@ class SolverTest {
 				new int[] { 0, 1 }, new double[] { .5, 1, .5, 9 }, new int[] { 0, 1 }), 1e-12);
 		assertFalse(Collisions.touches(blob(100)));
 		assertTrue(Collisions.touches(new CurveNetwork(new double[] { 0, 0, 1, 1, 0, 1, 1, 0 }, new int[] { 0, 1, 2, 3 })));
+	}
+
+	@Test
+	void collinearSegmentsDoNotSlideThroughEachOther() {
+		int[] edges = { 0, 1, 2, 3 };
+		for (double angle : new double[] { 0, .3, 1, 2, Math.PI / 2 }) {
+			double c = Math.cos(angle), s = Math.sin(angle);
+			double[] x0 = { 0, 1, 2, 3 }, x1 = { 0, 1, .5, 1.5 }, away = { 0, 1, 4, 5 };
+			double[] from = new double[8], to = new double[8], apart = new double[8];
+			for (int i = 0; i < 4; i++) {
+				from[2 * i] = c * x0[i];
+				from[2 * i + 1] = s * x0[i];
+				to[2 * i] = c * x1[i];
+				to[2 * i + 1] = s * x1[i];
+				apart[2 * i] = c * away[i];
+				apart[2 * i + 1] = s * away[i];
+			}
+			assertEquals(2 / 3.0, Collisions.firstContact(from, to, edges), 1e-9);
+			assertEquals(Double.POSITIVE_INFINITY, Collisions.firstContact(from, apart, edges));
+		}
+	}
+
+	@Test
+	void edgesDoNotSweepThroughCircles() {
+		CurveNetwork c = new CurveNetwork(new double[] { -2, 1.5, 2, 1.5 }, new int[] { 0, 1 });
+		Potential circle = Obstacles.circle(0, 0, 1, 3, 1);
+		double[] from = c.positions();
+		assertEquals(1 / 6.0, circle.firstContact(c, from, new double[] { -2, -1.5, 2, -1.5 }), 1e-8);
+		assertEquals(Double.POSITIVE_INFINITY, circle.firstContact(c, from, new double[] { -2, 1.1, 2, 1.1 }));
+		assertEquals(Double.POSITIVE_INFINITY, circle.firstContact(c, from, new double[] { 8, 1.5, 12, 1.5 }));
+		// Swinging about one end: the edge is tangent when its angle is asin(1 / 2.5).
+		CurveNetwork swing = new CurveNetwork(new double[] { -2.5, 0, 2.5, 5 }, new int[] { 0, 1 });
+		double contact = 1 - Math.tan(Math.asin(1 / 2.5));
+		assertEquals(contact, circle.firstContact(swing, swing.positions(), new double[] { -2.5, 0, 2.5, 0 }), 1e-8);
 	}
 
 	@Test

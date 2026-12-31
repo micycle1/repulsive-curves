@@ -96,7 +96,7 @@ class GradientTest {
 		CurveNetwork c = graph();
 		Random random = new Random(1);
 		ConstraintSet set = new ConstraintSet(java.util.List.of(Constraints.edgeLengths(), Constraints.totalLength(),
-				Constraints.pin(0, 11), Constraints.pinTangents(2, 11),
+				Constraints.barycenter(), Constraints.pin(0, 11), Constraints.pinTangents(2, 11),
 				Constraints.slideAlong(ImplicitCurve.circle(3, 3, 1), 3, 4),
 				Constraints.slideAlong(ImplicitCurve.union(ImplicitCurve.line(0, 5, 1, 1), ImplicitCurve.circle(9, 9, 1)), 6)));
 		set.captureTargets(c);

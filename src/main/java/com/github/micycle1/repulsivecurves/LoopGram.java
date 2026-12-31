@@ -21,22 +21,29 @@ final class LoopGram implements ConstraintGram {
 	}
 
 	/** Decline disconnected, non-loop or nearly dependent systems so the general solver can handle them. */
-	boolean factor(CurveNetwork c) {
+	boolean factor(CurveNetwork c, SparseRows jacobian) {
 		int last = row.length - 1;
-		double length = c.totalLength();
+		// The two barycentre rows couple both coordinates through the edge lengths.
+		double[][] border = new double[2][2 * c.n];
+		for (int r = 0; r < 2; r++) {
+			for (int j = jacobian.start[r]; j < jacobian.start[r + 1]; j++) {
+				border[r][jacobian.col[j]] = jacobian.val[j];
+			}
+		}
+		xx = jacobian.dot(0, border[0]);
+		xy = jacobian.dot(0, border[1]);
+		yy = jacobian.dot(1, border[1]);
 		int e = 0;
 		for (int i = 0; i <= last; i++) {
-			int a = c.edge[2 * e], b = c.edge[2 * e + 1];
+			int b = c.edge[2 * e + 1];
 			if (c.degree(b) != 2 || (i > 0 && e == 0)) {
 				return false;
 			}
 			row[i] = e + 2;
 			double tx = c.etx[e], ty = c.ety[e];
 			pivot[i] = 2 * (tx * tx + ty * ty);
-			double wa = c.mass[a] / length, wb = c.mass[b] / length;
-			xx += wa * wa;
-			x[i] = (wb - wa) * tx;
-			y[i] = (wb - wa) * ty;
+			x[i] = jacobian.dot(row[i], border[0]);
+			y[i] = jacobian.dot(row[i], border[1]);
 
 			int k = c.adjStart[b];
 			e = c.adjEdge[k] == e ? c.adjEdge[k + 1] : c.adjEdge[k];
@@ -53,8 +60,7 @@ final class LoopGram implements ConstraintGram {
 			return false;
 		}
 
-		yy = xx;
-		double minPivot = 1e-10 * xx;
+		double minPivot = 1e-10 * Math.max(xx, yy);
 		for (int i = 0; i <= last; i++) {
 			if (!(pivot[i] > 1e-10)) {
 				return false;

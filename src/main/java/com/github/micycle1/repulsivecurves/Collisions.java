@@ -147,6 +147,15 @@ final class Collisions {
 			double A = dex * dpy - dey * dpx;
 			double B = ex * dpy - ey * dpx + dex * py - dey * px;
 			double C = ex * py - ey * px;
+			// Moving along a common line, they are collinear throughout and there is no root to find. Contact is then the vertex
+			// reaching an end of the edge. The tolerance is for lines that are not axis-aligned, where rounding leaves a residue.
+			double e2 = Math.max(ex * ex + ey * ey, (ex + dex) * (ex + dex) + (ey + dey) * (ey + dey));
+			double p2 = Math.max(px * px + py * py, (px + dpx) * (px + dpx) + (py + dpy) * (py + dpy));
+			if (Math.max(Math.abs(A), Math.max(Math.abs(B), Math.abs(C))) <= 1e-12 * Math.sqrt(e2 * p2)) {
+				double u = px * ex + py * ey, du = dpx * ex + dpy * ey, l2 = ex * ex + ey * ey, dl2 = dex * ex + dey * ey;
+				accept(-u / du, px, py, dpx, dpy, ex, ey, dex, dey);
+				accept((l2 - u) / (du - dl2), px, py, dpx, dpy, ex, ey, dex, dey);
+			}
 			double t0, t1;
 			double disc = B * B - 4 * A * C;
 			if (disc < 0) {

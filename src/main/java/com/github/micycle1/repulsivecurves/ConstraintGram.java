@@ -9,7 +9,7 @@ interface ConstraintGram {
 		if (constraints.list.size() == 2 && constraints.list.get(0) instanceof Constraints.Barycenter
 				&& constraints.list.get(1) instanceof Constraints.EdgeLengths && c.n == c.m && c.n >= 3) {
 			LoopGram loop = new LoopGram(c.n);
-			if (loop.factor(c)) {
+			if (loop.factor(c, b)) {
 				return loop;
 			}
 		}

@@ -76,6 +76,41 @@ public final class Obstacles {
 						}
 					}
 				}
+				for (int e = 0; e < c.m; e++) {
+					t = Math.min(t, edgeContact(from, to, 2 * c.edge[2 * e], 2 * c.edge[2 * e + 1]));
+				}
+				return t;
+			}
+
+			/**
+			 * When the inside of an edge reaches the circle from outside, which it can do while both its ends stay clear. The
+			 * tangent facing the nearest point of the edge separates the two until an end of the edge crosses it, so it is safe
+			 * to advance to that moment and look again.
+			 */
+			private double edgeContact(double[] from, double[] to, int a, int b) {
+				double t = 0;
+				for (int i = 0; i < 100; i++) {
+					double ax = from[a] + t * (to[a] - from[a]) - cx, ay = from[a + 1] + t * (to[a + 1] - from[a + 1]) - cy;
+					double bx = from[b] + t * (to[b] - from[b]) - cx, by = from[b + 1] + t * (to[b + 1] - from[b + 1]) - cy;
+					double ex = bx - ax, ey = by - ay, l2 = ex * ex + ey * ey;
+					double s = l2 > 0 ? Math.max(0, Math.min(1, -(ax * ex + ay * ey) / l2)) : 0;
+					double x = ax + s * ex, y = ay + s * ey, d = Math.sqrt(x * x + y * y);
+					if (d <= radius && i == 0) {
+						return Double.POSITIVE_INFINITY; // the curve is inside the circle, where only its vertices can reach it
+					}
+					if (d <= (1 + 1e-9) * radius && i > 0) {
+						return t;
+					}
+					double nx = x / d, ny = y / d;
+					double da = (from[a] - to[a]) * nx + (from[a + 1] - to[a + 1]) * ny;
+					double db = (from[b] - to[b]) * nx + (from[b + 1] - to[b + 1]) * ny;
+					double dt = Math.min(da > 0 ? Math.max(0, ax * nx + ay * ny - radius) / da : Double.POSITIVE_INFINITY,
+							db > 0 ? Math.max(0, bx * nx + by * ny - radius) / db : Double.POSITIVE_INFINITY);
+					t += dt;
+					if (t > 1) {
+						return Double.POSITIVE_INFINITY;
+					}
+				}
 				return t;
 			}
 		};

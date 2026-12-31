@@ -51,14 +51,21 @@ public final class Constraints {
 
 		@Override
 		public void jacobian(CurveNetwork c, Jacobian out) {
-			// Like the original, treats the vertex masses as constant.
-			c.updateGeometry();
+			double[] center = c.barycenter();
 			double total = c.totalLength();
 			for (int axis = 0; axis < 2; axis++) {
 				out.row();
 				for (int v = 0; v < c.n; v++) {
-					double w = c.mass[v] / total;
-					out.add(v, axis == 0 ? w : 0, axis == 1 ? w : 0);
+					double dx = axis == 0 ? c.mass[v] : 0, dy = axis == 1 ? c.mass[v] : 0;
+					// Differentiating each length and the denominator gives (midpoint - center) dLength.
+					for (int k = c.adjStart[v]; k < c.adjStart[v + 1]; k++) {
+						int e = c.adjEdge[k], a = c.edge[2 * e], b = c.edge[2 * e + 1];
+						double mid = 0.5 * (c.xy[2 * a + axis] + c.xy[2 * b + axis]);
+						double w = v == a ? center[axis] - mid : mid - center[axis];
+						dx += w * c.etx[e];
+						dy += w * c.ety[e];
+					}
+					out.add(v, dx / total, dy / total);
 				}
 			}
 		}

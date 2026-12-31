@@ -242,7 +242,9 @@ public final class RepulsiveFlow {
 			throw new ArithmeticException("The energy is not finite; does the curve touch itself or an obstacle?");
 		}
 
-		double step = lineSearch(before, differential, gradient, slope, initialEnergy, tree);
+		// We subtract the gradient, so a negative inner product would move uphill.
+		// Reject that direction but still allow a pure growth correction.
+		double step = slope > 0 ? lineSearch(before, differential, gradient, slope, initialEnergy, tree) : 0;
 		if (step == 0) {
 			Arrays.fill(gradient, 0);
 		}
@@ -274,8 +276,7 @@ public final class RepulsiveFlow {
 		}
 		step = projected.step;
 		lastStepSize = step;
-		Status status = slope < convergence ? Status.CONVERGED : step > MIN_STEP || grown ? Status.MOVED : Status.STUCK;
-		return new Advance(status, projected.energy);
+		return new Advance(stepStatus(slope, convergence, step, grown), projected.energy);
 	}
 
 	private void start() {
@@ -314,6 +315,13 @@ public final class RepulsiveFlow {
 		constraints.shiftTargets(curve, Constraints.EdgeLengths.class, add / curve.m);
 		constraints.shiftTargets(curve, Constraints.TotalLength.class, add);
 		return true;
+	}
+
+	static Status stepStatus(double slope, double convergence, double step, boolean grown) {
+		if (slope >= 0 && slope < convergence) {
+			return Status.CONVERGED;
+		}
+		return step > MIN_STEP || grown ? Status.MOVED : Status.STUCK;
 	}
 
 	private void moveTo(double[] from, double[] direction, double step) {
