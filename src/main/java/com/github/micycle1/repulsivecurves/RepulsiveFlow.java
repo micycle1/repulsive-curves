@@ -256,7 +256,7 @@ public final class RepulsiveFlow {
 		if (growing()) {
 			double[] targets = constraints.targets();
 			if (advanceLength()) {
-				projected = project(before, gradient, step, 3, metric, Double.POSITIVE_INFINITY, tree);
+				projected = project(before, gradient, step, 3, metric, Double.POSITIVE_INFINITY, 0, tree);
 				grown = projected != null;
 				if (grown) {
 					growthStep = Math.min(maxGrowthStep, 1.5 * growthStep);
@@ -267,7 +267,7 @@ public final class RepulsiveFlow {
 			}
 		}
 		if (!grown && step > 0) {
-			projected = project(before, gradient, step, 10, metric, initialEnergy, tree);
+			projected = project(before, gradient, step, 10, metric, initialEnergy, slope, tree);
 		}
 		if (projected == null) {
 			curve.setPositions(before);
@@ -370,7 +370,7 @@ public final class RepulsiveFlow {
 	 * Returns the curve to its constraints after a step, shortening it as needed. Returns null if no step is acceptable.
 	 */
 	private Projection project(double[] from, double[] gradient, double step, int attempts, MetricSolver metric,
-			double maxEnergy, BodyTree tree) {
+			double initialEnergy, double slope, BodyTree tree) {
 		for (int attempt = 0; attempt < attempts; attempt++) {
 			moveTo(from, gradient, step);
 			for (int newton = 0; newton < 3; newton++) {
@@ -379,11 +379,12 @@ public final class RepulsiveFlow {
 					if (collides(from, curve.xy)) {
 						break;
 					}
-					if (maxEnergy == Double.POSITIVE_INFINITY) {
+					if (initialEnergy == Double.POSITIVE_INFINITY) {
 						return new Projection(step, Double.NaN);
 					}
 					double value = currentEnergy(tree);
-					if (value <= maxEnergy) {
+					// Correction can undo the decrease from the preliminary line search.
+					if (initialEnergy - value >= ARMIJO * step * slope) {
 						// A refitted Barnes-Hut tree can differ from a fresh tree at the accepted positions.
 						return new Projection(step, tree == null ? value : Double.NaN);
 					}

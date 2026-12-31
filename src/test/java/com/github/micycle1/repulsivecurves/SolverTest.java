@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -313,6 +314,23 @@ class SolverTest {
 			assertEquals(c.x(v), s.x(v));
 			assertEquals(c.degree(v), s.degree(v));
 		}
+	}
+
+	@Test
+	void projectedStepRetainsSufficientDecrease() throws IOException {
+		CurveNetwork c = ReferenceTest.load("nested64", "be36").curve();
+		RepulsiveFlow flow = new RepulsiveFlow(c, 3, 6).barnesHut(0);
+		// At step 16 the full trial loses most of its decrease during constraint correction.
+		flow.run(15);
+		ConstraintSet constraints = new ConstraintSet(List.of(Constraints.barycenter(), Constraints.edgeLengths()));
+		double[] differential = new double[2 * c.n];
+		double before = new TangentPointEnergy(3, 6).addGradient(c, differential);
+		double[] gradient = new DenseSolver(c, constraints, 3, 6, new double[c.n]).gradient(differential);
+		double slope = MultigridSolver.dot(differential, gradient);
+
+		RepulsiveFlow.Step step = flow.step();
+		assertTrue(step.stepSize() > 0);
+		assertTrue(before - step.energy() >= 0.01f * step.stepSize() * slope);
 	}
 
 	@Test
