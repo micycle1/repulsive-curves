@@ -22,6 +22,9 @@ final class Power {
 	/** Returns {@code sqrt(squared)^exponent}. */
 	double ofSquare(double squared) {
 		if (whole < 0) {
+			if (half == 7.0 / 6) { // Sobolev metric for (alpha, beta) = (3, 6)
+				return squared * Math.cbrt(Math.sqrt(squared));
+			}
 			return Math.pow(squared, half);
 		}
 		double r = 1;

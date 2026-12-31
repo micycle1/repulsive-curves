@@ -21,6 +21,8 @@ final class HierarchicalMetric {
 	private final BodyTree tree;
 	private final Power power;
 	private final double[] ones; // the kernel applied to the constant one
+	// Reused by successive products on this level. Only down accumulates into old entries.
+	private final double[] up, down, v, kv;
 	/** Optional extra cost of translation; see {@link SobolevMetric#translationCost}. */
 	private double translationCost;
 
@@ -36,9 +38,13 @@ final class HierarchicalMetric {
 		tree = BodyTree.ofEdges(c);
 		power = new Power(SobolevMetric.exponent(alpha, beta));
 		findPairs();
-		double[] one = new double[CH * c.m];
-		Arrays.fill(one, 1);
-		ones = kernelProduct(one);
+		up = new double[CH * tree.nodeCount];
+		down = new double[up.length];
+		v = new double[CH * c.m];
+		kv = new double[v.length];
+		ones = new double[v.length];
+		Arrays.fill(v, 1);
+		kernelProduct(ones);
 	}
 
 	void penaliseTranslation() {
@@ -147,9 +153,9 @@ final class HierarchicalMetric {
 	}
 
 	/** For each edge s, the sum over t of kernel(s, t) len(t) v(t), by a pass up the tree, across, and down again. */
-	private double[] kernelProduct(double[] v) {
+	private void kernelProduct(double[] out) {
 		int nodes = tree.nodeCount;
-		double[] up = new double[CH * nodes], down = new double[CH * nodes], out = new double[CH * c.m];
+		Arrays.fill(down, 0);
 		for (int k = nodes - 1; k >= 0; k--) {
 			if (tree.left[k] < 0) {
 				int e = tree.perm[tree.first[k]];
@@ -182,7 +188,6 @@ final class HierarchicalMetric {
 				accumulate(nearStart[s], nearStart[s + 1], nearEdge, nearHigh, nearLow, v, out, CH * s);
 			}
 		});
-		return out;
 	}
 
 	private static void accumulate(int from, int to, int[] index, double[] high, double[] low, double[] in, double[] out,
@@ -209,7 +214,6 @@ final class HierarchicalMetric {
 	/** Applies the metric to an interleaved vector. */
 	void apply(double[] in, double[] out) {
 		int m = c.m;
-		double[] v = new double[CH * m];
 		for (int e = 0; e < m; e++) {
 			for (int axis = 0; axis < 2; axis++) {
 				double a = in[2 * c.edge[2 * e] + axis], b = in[2 * c.edge[2 * e + 1] + axis];
@@ -220,7 +224,7 @@ final class HierarchicalMetric {
 				v[k + 2] = 0.5 * (a + b);
 			}
 		}
-		double[] kv = kernelProduct(v);
+		kernelProduct(kv);
 		Arrays.fill(out, 0);
 		for (int e = 0; e < m; e++) {
 			double w = 2 * c.len[e];

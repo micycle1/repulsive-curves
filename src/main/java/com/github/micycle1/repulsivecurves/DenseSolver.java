@@ -58,7 +58,8 @@ final class DenseSolver implements MetricSolver {
 		}
 		metric = new DenseCholesky(a);
 		z = new double[b.rows][];
-		if (b.rows > 16) {
+		// Each row costs O(n^2) to solve directly, versus O(n^3) for the shared inverse.
+		if (b.rows > Math.max(16, n / 32)) {
 			double[][] inverse = metric.inverse();
 			Parallel.range(b.rows, 4.0 * b.nonZeros() * n, r -> {
 				double[] x = new double[n], y = new double[n];

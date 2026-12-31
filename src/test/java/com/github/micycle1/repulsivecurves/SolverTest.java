@@ -61,8 +61,57 @@ class SolverTest {
 		CurveNetwork c = blob(500);
 		double[][] a = SobolevMetric.gram(c, 3, 6);
 		double[] x = new Random(1).doubles(2 * c.n, -1, 1).toArray(), y = new double[2 * c.n];
-		new HierarchicalMetric(c, 3, 6).apply(x, y);
+		HierarchicalMetric metric = new HierarchicalMetric(c, 3, 6);
+		metric.apply(x, y);
 		assertTrue(distance(multiply(a, x), y) < .03);
+		// A second product must not see any of the previous tree sums.
+		metric.apply(new double[x.length], y);
+		for (double value : y) {
+			assertEquals(0, value, 0);
+		}
+	}
+
+	@Test
+	void loopFactorSolvesBorderedSystemInOriginalRowOrder() {
+		ConstraintSet set = new ConstraintSet(List.of(Constraints.barycenter(), Constraints.edgeLengths()));
+		CurveNetwork shuffled = new CurveNetwork(blob(5).positions(), new int[] { 3, 4, 1, 0, 2, 3, 0, 4, 2, 1 });
+		for (CurveNetwork c : List.of(blob(3), shuffled, blob(501), new Coarsening(blob(501), new int[0]).coarse)) {
+			SparseRows b = set.jacobian(c);
+			ConstraintGram gram = ConstraintGram.factor(c, set, b);
+			assertTrue(gram instanceof LoopGram);
+			for (int seed = 0; seed < 2; seed++) {
+				double[] rhs = new Random(seed).doubles(b.rows, -1, 1).toArray();
+				double[] solution = rhs.clone(), x = new double[2 * c.n];
+				gram.solve(solution);
+				b.addTransposeTimes(solution, 1, x);
+				assertTrue(distance(rhs, b.times(x)) < 1e-10);
+			}
+		}
+	}
+
+	@Test
+	void loopFactorFallsBackForSeparateLoopsAndNearlyDependentRows() {
+		ConstraintSet set = new ConstraintSet(List.of(Constraints.barycenter(), Constraints.edgeLengths()));
+		CurveNetwork two = new CurveNetwork(new double[] { 0, 0, 1, 0, 0, 1, 3, 0, 4, 0, 3, 1 },
+				new int[] { 0, 1, 1, 2, 2, 0, 3, 4, 4, 5, 5, 3 });
+		for (CurveNetwork c : List.of(two, CurveNetwork.loop(0, 0, 1, 1e-8, 2, 0, 1, -1e-8))) {
+			assertTrue(ConstraintGram.factor(c, set, set.jacobian(c)) instanceof SparseCholesky);
+		}
+	}
+
+	@Test
+	void multigridSearchDirectionsStayFeasibleWithRedundantRows() {
+		CurveNetwork c = blob(257);
+		ConstraintSet set = new ConstraintSet(List.of(Constraints.barycenter(), Constraints.edgeLengths(), Constraints.totalLength()));
+		SparseRows b = set.jacobian(c);
+		MetricSolver solver = new MultigridSolver(c, set, 3, 6, 1e-5, new double[c.n]);
+		double[] g = new Random(1).doubles(2 * c.n, -1, 1).toArray();
+		double[] x = solver.gradient(g);
+		for (double error : b.times(x)) {
+			assertEquals(0, error, 1e-10);
+		}
+		double[] rhs = b.times(g);
+		assertTrue(distance(rhs, b.times(solver.correction(rhs))) < 1e-9);
 	}
 
 	@Test

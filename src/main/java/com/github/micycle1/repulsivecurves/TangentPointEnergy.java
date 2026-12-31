@@ -19,6 +19,7 @@ public final class TangentPointEnergy {
 
 	/** Below this, a displacement counts as parallel to the tangent. Same cutoff as the original. */
 	private static final double PARALLEL_EPS2 = 1e-20;
+	private static final ThreadLocal<int[]> STACK = ThreadLocal.withInitial(() -> new int[64]);
 
 	final double alpha, beta;
 	private final Power powAlpha, powBeta;
@@ -60,15 +61,20 @@ public final class TangentPointEnergy {
 		final double[] dMass = gradient == null ? null : new double[n];
 
 		double work = tree == null ? 20.0 * n * n : 2000.0 * n;
+		Accumulator[] pairs = tree == null && gradient != null ? exactGradient(c, work) : null;
 		Parallel.range(n, work, i -> {
-			Accumulator a = new Accumulator(c, i, gradient != null);
-			if (tree == null) {
+			Accumulator a;
+			if (pairs != null) {
+				a = pairs[i];
+			} else if (tree == null) {
+				a = new Accumulator(c, i, false);
 				for (int j = 0; j < n; j++) {
 					if (j != i) {
 						a.addVertex(j);
 					}
 				}
 			} else {
+				a = new Accumulator(c, i, gradient != null);
 				a.traverse(tree, theta * theta);
 			}
 			double mi = c.mass[i];
@@ -105,6 +111,34 @@ public final class TangentPointEnergy {
 		return sum;
 	}
 
+	/** Visit each unordered pair once. Interleave rows to balance the triangular loop across private sums. */
+	private Accumulator[] exactGradient(CurveNetwork c, double work) {
+		int parts = Math.min(Runtime.getRuntime().availableProcessors(), Math.min(16, 1 + c.n / 128));
+		Accumulator[][] sums = new Accumulator[parts][c.n];
+		Parallel.range(parts, work, part -> {
+			Accumulator[] row = sums[part];
+			for (int i = 0; i < c.n; i++) {
+				row[i] = new Accumulator(c, i, true);
+			}
+			for (int i = part; i < c.n; i += parts) {
+				for (int j = i + 1; j < c.n; j++) {
+					row[i].addPair(row[j]);
+				}
+			}
+		});
+		for (int part = 1; part < parts; part++) {
+			for (int i = 0; i < c.n; i++) {
+				Accumulator a = sums[0][i], b = sums[part][i];
+				a.energy += b.energy;
+				a.gx += b.gx;
+				a.gy += b.gy;
+				a.gAngle += b.gAngle;
+				a.gMass += b.gMass;
+			}
+		}
+		return sums[0];
+	}
+
 	/**
 	 * Collects everything that depends on vertex i: the kernel K(i, j) with i's tangent, and, for gradients only, the
 	 * derivative with respect to p_i and m_i of the reversed kernel K(j, i). Excludes the common factor m_i.
@@ -129,7 +163,7 @@ public final class TangentPointEnergy {
 		}
 
 		void traverse(BodyTree t, double theta2) {
-			int[] stack = new int[64];
+			int[] stack = STACK.get();
 			int top = 0;
 			stack[top++] = 0;
 			while (top > 0) {
@@ -144,13 +178,15 @@ public final class TangentPointEnergy {
 				double dx = px - t.cx[k], dy = py - t.cy[k];
 				double r2 = dx * dx + dy * dy;
 				if (t.diagonalSquared(k) < theta2 * r2) {
-					addForward(dx, dy, r2, t.mass[k]);
+					double denominator = powBeta.ofSquare(r2);
+					addForward(dx, dy, r2, denominator, t.mass[k], null);
 					if (gradient && t.tangentMass[k] > 0) {
-						addReverse(dx, dy, r2, t.tangentMass[k], t.sxx[k], t.sxy[k], t.syy[k]);
+						addReverse(dx, dy, r2, denominator, t.tangentMass[k], t.sxx[k], t.sxy[k], t.syy[k]);
 					}
 				} else {
 					if (top + 2 > stack.length) {
 						stack = java.util.Arrays.copyOf(stack, 2 * stack.length);
+						STACK.set(stack);
 					}
 					stack[top++] = t.left[k];
 					stack[top++] = t.right[k];
@@ -158,48 +194,70 @@ public final class TangentPointEnergy {
 			}
 		}
 
+		void addPair(Accumulator other) {
+			double dx = px - other.px, dy = py - other.py;
+			double r2 = dx * dx + dy * dy, denominator = powBeta.ofSquare(r2);
+			addForward(dx, dy, r2, denominator, c.mass[other.i], other);
+			other.addForward(-dx, -dy, r2, denominator, c.mass[i], this);
+		}
+
 		void addVertex(int j) {
 			double dx = px - c.xy[2 * j], dy = py - c.xy[2 * j + 1];
 			double r2 = dx * dx + dy * dy;
 			double mj = c.mass[j];
-			addForward(dx, dy, r2, mj);
+			double denominator = powBeta.ofSquare(r2);
+			addForward(dx, dy, r2, denominator, mj, null);
 			if (gradient && c.degree(j) <= 2) {
 				double ux = c.vtx[j], uy = c.vty[j];
-				addReverse(dx, dy, r2, mj, ux * ux, ux * uy, uy * uy);
+				// For a single tangent, use the cross product directly to avoid cancellation in q.
+				double cross = ux * dy - uy * dx;
+				addPosition(dx, dy, r2, ux, uy, cross, mj * powAlpha.ofSquare(cross * cross) / denominator, false);
 			}
 		}
 
 		/** K(i, j) = |T_i x d|^alpha / |d|^beta with d = p_i - p_j. */
-		private void addForward(double dx, double dy, double r2, double mj) {
+		private void addForward(double dx, double dy, double r2, double denominator, double mj, Accumulator other) {
 			if (!smooth) {
 				return;
 			}
 			double cross = tx * dy - ty * dx;
-			double cross2 = cross * cross;
-			double k = mj * powAlpha.ofSquare(cross2) / powBeta.ofSquare(r2);
+			double numerator = powAlpha.ofSquare(cross * cross);
+			double k = mj * numerator / denominator;
 			energy += k;
 			if (gradient) {
-				gMass += k;
-				double b = -beta * k / r2;
-				gx += b * dx;
-				gy += b * dy;
-				if (cross2 > PARALLEL_EPS2) {
-					double a = alpha * k / cross;
-					gx -= a * ty;
-					gy += a * tx;
+				addPosition(dx, dy, r2, tx, ty, cross, k, true);
+				if (other != null) {
+					// The target sees the opposite displacement and no derivative of its own tangent.
+					other.addPosition(-dx, -dy, r2, tx, ty, -cross, c.mass[i] * numerator / denominator, false);
+				}
+			}
+		}
+
+		private void addPosition(double dx, double dy, double r2, double ux, double uy, double cross, double k,
+				boolean forward) {
+			gMass += k;
+			double b = -beta * k / r2;
+			gx += b * dx;
+			gy += b * dy;
+			if (cross * cross > PARALLEL_EPS2) {
+				double a = alpha * k / cross;
+				gx -= a * uy;
+				gy += a * ux;
+				if (forward) {
 					gAngle -= a * (tx * dx + ty * dy);
 				}
 			}
 		}
 
 		/** K(j, i) = q(d)^(alpha/2) / |d|^beta, where q is the mean of (T_j x d)^2 over the body j. */
-		private void addReverse(double dx, double dy, double r2, double mj, double sxx, double sxy, double syy) {
+		private void addReverse(double dx, double dy, double r2, double denominator, double mj, double sxx, double sxy,
+				double syy) {
 			double qx = syy * dx - sxy * dy, qy = sxx * dy - sxy * dx;
 			double q = qx * dx + qy * dy;
 			if (q <= 0) {
 				return;
 			}
-			double k = mj * powAlpha.ofSquare(q) / powBeta.ofSquare(r2);
+			double k = mj * powAlpha.ofSquare(q) / denominator;
 			gMass += k;
 			double b = -beta * k / r2;
 			gx += b * dx;

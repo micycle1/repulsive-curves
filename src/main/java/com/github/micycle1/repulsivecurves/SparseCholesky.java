@@ -11,7 +11,7 @@ import java.util.PriorityQueue;
  * lengths along a curve B B^t is tridiagonal, and the order leaves dense rows such as the barycentre until last.
  * Dependent rows are dropped, as in {@link DenseCholesky}.
  */
-final class SparseCholesky {
+final class SparseCholesky implements ConstraintGram {
 
 	private final int n;
 	private final int[] order;
@@ -106,7 +106,8 @@ final class SparseCholesky {
 	}
 
 	/** Solves (B B^t) x = b in place. */
-	void solve(double[] b) {
+	@Override
+	public void solve(double[] b) {
 		for (int s = 0; s < n; s++) {
 			int i = order[s];
 			for (int k = 0; k < below[i].length; k++) {

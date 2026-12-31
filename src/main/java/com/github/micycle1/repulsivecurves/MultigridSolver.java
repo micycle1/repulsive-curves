@@ -69,7 +69,7 @@ final class MultigridSolver implements MetricSolver {
 	private double[] solve(double[] b) {
 		double[] x = new double[b.length];
 		double[] r = b.clone();
-		double[] z = cycle(0, r, x);
+		double[] z = cycle(0, r);
 		double[] p = z.clone();
 		double rz = dot(r, z), stop = tolerance * tolerance * rz;
 		Level top = levels.get(0);
@@ -81,7 +81,7 @@ final class MultigridSolver implements MetricSolver {
 				x[k] += a * p[k];
 				r[k] -= a * ap[k];
 			}
-			z = cycle(0, r, new double[r.length]);
+			z = cycle(0, r);
 			// The smoother makes the preconditioner slightly nonlinear, hence the flexible update.
 			double next = dot(r, z), beta = (next - dot(previous, z)) / rz;
 			rz = next;
@@ -92,28 +92,34 @@ final class MultigridSolver implements MetricSolver {
 		return x;
 	}
 
-	private double[] cycle(int l, double[] b, double[] x) {
-		if (l == levels.size() - 1) {
-			return l == 0 ? smooth(levels.get(0), b, x, SMOOTHING) : coarsest.gradient(b);
+	private double[] cycle(int l, double[] b) {
+		if (l > 0 && l == levels.size() - 1) {
+			return coarsest.gradient(b);
 		}
-		Level here = levels.get(l), below = levels.get(l + 1);
-		x = smooth(here, b, x, SMOOTHING);
-		double[] r = below.project(here.down.restrict(residual(here, b, x)));
-		double[] coarse = cycle(l + 1, r, new double[r.length]);
+		Level here = levels.get(l);
+		// Pre-smoothing starts at zero, so the initial residual is b itself.
+		double[] x = new double[b.length];
+		double[] fineResidual = b.clone();
+		smooth(here, b, x, fineResidual);
+		if (levels.size() == 1) {
+			return x;
+		}
+		Level below = levels.get(l + 1);
+		double[] r = below.project(here.down.restrict(fineResidual));
+		double[] coarse = cycle(l + 1, r);
 		double[] dx = here.project(here.down.prolong(coarse));
 		for (int i = 0; i < x.length; i++) {
 			x[i] += dx[i];
 		}
-		return smooth(here, b, x, SMOOTHING);
+		smooth(here, b, x, residual(here, b, x));
+		return x;
 	}
 
-	/** Conjugate gradients from an initial guess. */
-	private static double[] smooth(Level level, double[] b, double[] x, int iterations) {
-		x = x.clone();
-		double[] r = residual(level, b, x);
+	/** Conjugate gradients, updating the guess and residual in place. */
+	private static void smooth(Level level, double[] b, double[] x, double[] r) {
 		double[] p = r.clone();
 		double rr = dot(r, r), stop = 1e-30 * dot(b, b);
-		for (int i = 0; i < iterations && rr > stop; i++) {
+		for (int i = 0; i < SMOOTHING && rr > stop; i++) {
 			double[] ap = level.apply(p);
 			double pap = dot(p, ap);
 			if (!(pap > 0)) {
@@ -130,7 +136,6 @@ final class MultigridSolver implements MetricSolver {
 				p[k] = r[k] + beta * p[k];
 			}
 		}
-		return x;
 	}
 
 	private static double[] residual(Level level, double[] b, double[] x) {
@@ -154,7 +159,7 @@ final class MultigridSolver implements MetricSolver {
 		final ConstraintSet constraints;
 		final HierarchicalMetric metric;
 		final SparseRows b;
-		final SparseCholesky gram;
+		final ConstraintGram gram;
 		final double[] stiffness;
 		Coarsening down;
 
@@ -167,7 +172,7 @@ final class MultigridSolver implements MetricSolver {
 				metric.penaliseTranslation();
 			}
 			b = constraints.jacobian(curve);
-			gram = new SparseCholesky(b, 2 * curve.n);
+			gram = ConstraintGram.factor(curve, constraints, b);
 		}
 
 		/** Orthogonal projection onto the null space of the constraints: x - B^t (B B^t)^-1 B x. */
@@ -188,9 +193,9 @@ final class MultigridSolver implements MetricSolver {
 			return r;
 		}
 
-		/** The metric restricted to the null space of the constraints. */
+		/** Search directions and prolongated corrections are already in the constraint null space. */
 		double[] apply(double[] x) {
-			return project(applyMetric(project(x)));
+			return project(applyMetric(x));
 		}
 	}
 }
