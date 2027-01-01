@@ -1,146 +1,126 @@
-# Repulsive Curves for Java
+[![](https://jitpack.io/v/micycle1/repulsive-curves.svg)](https://jitpack.io/#micycle1/repulsive-curves)
 
-This library is a Java port of [the original C++ implementation](https://github.com/ythea/repulsive-curves) of
-[Repulsive Curves](https://www.cs.cmu.edu/~kmcrane/Projects/RepulsiveCurves/) by Yu, Schumacher and Crane (2021).
-The port works exclusively in 2D, where open lines, closed loops and networks of curves can grow and spread out
-without crossing.
+# Repulsive Curves
 
-The algorithm minimises *tangent-point energy*, which penalises tight bends and close approaches between strands.
-A Sobolev gradient spreads each adjustment along the curve while constraints keep points fixed or control the length.
+Curves that repel themselves and each other, in Java.
 
-![A spiral relaxing, curves filling an L-shaped polygon and a disc, a polygon with holes, a planar graph, a curve through fixed points and a loop aligned with a vector field](resources/gallery.png)
+![Eight short lines growing to fill a polygon with a hole](resources/packed-lines.png)
 
-## What you can do
+## Overview
 
-- Grow one or more short lines to fill a polygon, including a polygon with holes.
-- Grow a small closed loop into a winding contour that fills the available space.
-- Draw a smooth, non-crossing curve through a sequence of fixed points.
-- Spread out a planar graph while keeping its junctions connected.
-- Relax a tightly wound curve while preserving its length or centre of mass.
-- Steer curves around obstacles, along a track or parallel to a vector field.
+*Repulsive Curves* moves lines, loops and networks of curves so that they spread out without crossing. It can unwind a tightly coiled curve, grow a few short lines until they fill a polygon, or draw a smooth curve through a set of points.
 
-## Getting started
+The library is a 2D port of the [C++ implementation](https://github.com/ythea/repulsive-curves) of [Repulsive Curves](https://www.cs.cmu.edu/~kmcrane/Projects/RepulsiveCurves/) by *Yu, Schumacher & Crane*.
 
-With **Java 17** and Maven, run `mvn install` from the repository root. Then add the dependency below to your project's
-`pom.xml`. [JTS Topology Suite](https://github.com/locationtech/jts) 1.20 is the only runtime dependency.
+Each curve is given a *tangent-point energy*. For every pair of points, this considers the circle that touches the curve at one point and passes through the other. The circle is small where the curve bends sharply or where two strands come close together, and small circles have a high energy. Neighbouring points on a smooth curve give a large circle, so they aren't penalised simply for being close to each other.
 
-```xml
-<dependency>
-    <groupId>com.github.micycle1</groupId>
-    <artifactId>repulsive-curves</artifactId>
-    <version>0.1.0</version>
-</dependency>
-```
+The curve then moves step by step to lower its energy. Following the plain gradient would need very small steps, as it mostly moves individual vertices. The paper instead uses a *Sobolev gradient*, which spreads each movement along the curve so that large sections move together. After each step the curve is corrected to satisfy its constraints, such as a fixed length or pinned points.
 
-## Working with JTS
+Unlike the C++ version, this one checks for collisions along the whole of each step, so a curve can't jump over itself or an obstacle. Growth also slows down when a curve runs short of space, giving it time to rearrange.
 
-`RepulsiveCurves.of(...)` accepts JTS lines, polygons and collections of them. It scales the geometry internally and
-returns the same geometry type and structure in your original coordinates. For a polygon, the curves are its exterior
-ring and any holes.
+### Features
 
-### Grow a line to fill a polygon
+* Open lines, closed loops, polygons with holes, and graphs with junctions
+* Growth to a target length, with optional subdivision along the way
+* Boundaries and obstacles
+* Constraints on length, position, tangent direction and centre of mass
+* Alignment with a vector field, and support for custom energies
+* [JTS](https://github.com/locationtech/jts) geometry as input and output
 
-Start with a straight line inside a disc. As the line grows, it bends to stay inside the boundary and folds back
-and forth to keep neighbouring strands apart. The examples use JShell syntax. In a Java method, handle or declare
-`ParseException` from `WKTReader.read()`.
+## Quick Start
 
 ```java
-import com.github.micycle1.repulsivecurves.jts.RepulsiveCurves;
-import org.locationtech.jts.geom.Geometry;
-import org.locationtech.jts.io.WKTReader;
+Geometry domain = ... // polygon to fill
+Geometry seed = ...   // line(s) or polygon(s) inside the domain
 
-var wkt = new WKTReader();
-Geometry domain = wkt.read("POINT (200 200)").buffer(200, 32);
-Geometry seed = wkt.read("LINESTRING (60 200, 340 200)");
-
-var curves = RepulsiveCurves.of(seed)
+RepulsiveCurves curves = RepulsiveCurves.of(seed)
         .inside(domain)
-        .resample(5)       // initial vertex spacing in input units
-        .growTo(8)         // target eight times the initial length
-        .growthRate(0.03)
-        .subdivisions(2)   // allow two rounds of edge splitting
+        .resample(5)       // distance between vertices
+        .growTo(8)         // grow to 8x the initial length
+        .growthRate(0.03)  // by up to 3% per step
+        .subdivisions(2)
         .build();
 
-curves.run(200);
+curves.run(200); // up to 200 steps
 Geometry result = curves.geometry();
 ```
 
-To **grow a closed loop**, replace the seed with a small polygon inside the same domain.
+The result has the same type and structure as the seed: a `LineString` grows into a winding line, and a `Polygon` into a winding outline. To animate the process, call `curves.step()` once per frame.
+
+To draw a smooth curve through a sequence of points, join them with a line and pin its vertices. The vertices added by `resample()` remain free to move.
 
 ```java
-Geometry seed = wkt.read("POINT (200 200)").buffer(60, 32);
-```
+Geometry guide = ... // line through the points, in order
 
-To **grow several lines together**, use a `MultiLineString` as the seed. Each line repels the others as well as itself.
-
-```java
-Geometry seed = wkt.read("MULTILINESTRING ((110 140, 300 165), (100 255, 270 235))");
-```
-
-`run(200)` takes up to 200 steps. Check `curves.growing()` to see whether the length target is still active.
-For animation, call `curves.step()` once per frame. Use `positions()` and `paths()` to draw directly from the
-interleaved coordinates and vertex indices without rebuilding JTS geometry each frame.
-
-### Draw a smooth curve through fixed points
-
-Using the same `WKTReader`, connect the points in the order the curve should visit them. `pinAll()` fixes the original vertices.
-The extra vertices inserted by `resample()` are free to move, giving the curve room to round the corners.
-
-```java
-Geometry guide = wkt.read("LINESTRING (0 0, 10 20, 20 0, 30 20, 40 0)");
-var path = RepulsiveCurves.of(guide)
+RepulsiveCurves curves = RepulsiveCurves.of(guide)
         .pinAll()
         .resample(1)
         .equaliseEdges(100)
         .penaliseLength(0.1)
         .build();
 
-path.run(30);
-Geometry smooth = path.geometry();
+curves.run(30);
+Geometry smooth = curves.geometry();
 ```
 
-Use `pinEndpoints()` to fix just the ends, or `pin(points)` to fix the input vertices nearest to selected coordinates.
+The library is available as a Maven or Gradle dependency via [JitPack](https://jitpack.io/#micycle1/repulsive-curves).
 
-## Choosing constraints and spacing
+## Options
 
-| Goal | Builder methods |
-|---|---|
-| Keep each segment at its original length | `fixEdgeLengths()` |
-| Keep the total length but let it redistribute | `fixTotalLength()` |
-| Keep the centre of mass fixed | `fixBarycenter()` |
-| Fix junctions or tangent directions | `pinJunctions()`, `pinTangents(points)` |
-| Let selected vertices slide along a line | `slideAlong(track, points)` |
-| Stay inside a boundary or avoid an obstacle | `inside(domain)`, `avoid(geometry, weight)` |
-| Follow a vector field or add a custom energy | `alignWith(field, weight)`, `potential(p)` |
+Distances are in the units of the input geometry.
 
-**Start with non-crossing geometry.** Lines that share a vertex form a junction. If a crossing should be a junction,
-use `geometry.union()` on the linework first to insert a vertex there. Curves must start inside their domain and
-clear of its boundary and any obstacles.
+| Method | Description |
+| --- | --- |
+| `resample(spacing)` | Distance between vertices. By default, the input is resampled to about 256 vertices. |
+| `keepVertices()` | Use the input's vertices as they are, without resampling. |
+| `growTo(scale)` | Grow (or shrink) the curve to this multiple of its initial length. |
+| `growthRate(rate)` | Fraction of its length the curve grows by per step. Defaults to 0.01. |
+| `subdivisions(limit)` | Split every edge in two each time growth has doubled their average length, up to this many times. |
+| `inside(domain)` | Keep the curve inside a polygon. An optional weight sets how strongly the boundary repels it. |
+| `avoid(obstacle, weight)` | Make the curve avoid other lines or polygon boundaries. |
+| `fixEdgeLengths()` | Keep the length of every edge, so that the curve behaves like string. |
+| `fixTotalLength()` | Keep the total length, but let parts of the curve stretch or shrink. |
+| `fixBarycenter()` | Keep the centre of mass in place. |
+| `pin(points)` | Fix the input vertices nearest to these points. See also `pinAll()`, `pinEndpoints()` and `pinJunctions()`. |
+| `pinTangents(points)` | Fix the direction of the curve at these points. |
+| `slideAlong(track, points)` | Let these points move along a line, but not leave it. |
+| `penaliseLength(weight)` | Encourage the curve to shorten, or to lengthen if the weight is negative. |
+| `equaliseEdges(weight)` | Encourage neighbouring edges to have equal lengths. |
+| `alignWith(field, weight)` | Encourage the curve to run parallel to a vector field. |
+| `potential(p)` | Add a custom energy. |
+| `exponents(alpha, beta)` | Exponents of the tangent-point energy. Defaults to (3, 6). Lower values such as (2, 4.5) give more influence to distant parts of the curve. |
 
-**Estimate the length from the gap you want.** For a roughly even fill, an area of 10,000 square units and a desired
-gap of 5 units suggest a total length of about 2,000 units (area divided by gap). If the input lines total 250 units,
-use `growTo(8)`.
+If no constraints are given, edge lengths and the centre of mass are fixed. With `growTo()`, every edge grows by the same amount unless `fixTotalLength()` is used.
 
-**Sample finely enough for the turns.** Aim for a vertex spacing of about a third of the gap or less.
-As the curve grows, `subdivisions(n)` lets it split edges each time their average length doubles, up to `n` times.
+The input curves must not cross. Lines that share a vertex are joined there, so to turn crossings into junctions, node the lines first with `geometry.union()`.
 
-## Using the core API
+When filling a shape, the gap between strands is roughly the shape's area divided by the final length of the curve. Vertex spacing works best at about a third of this gap or less, allowing for edges lengthening as the curve grows.
 
-For direct access to vertices and edges, use `CurveNetwork` and `RepulsiveFlow`. Work at a scale of roughly one or two
-units across because the core API uses the coordinates you give it directly.
+## Illustrations
+
+### Fixed length
+
+![Eight folded lines spreading out inside a polygon](resources/packed-fixed-length.png)
+
+Folded lines spreading out inside a polygon, without changing length.
+
+### Shapes and constraints
+
+![A spiral, filled shapes, a polygon with holes, a planar graph, a curve through points and a loop aligned with a vector field](resources/gallery.png)
+
+Starting curves and boundaries are in grey.
+
+## Core API
+
+`RepulsiveCurves` is a wrapper around `RepulsiveFlow`, which works directly on arrays of coordinates and doesn't involve JTS. It doesn't rescale its input, so curves should be about one or two units across.
 
 ```java
-import com.github.micycle1.repulsivecurves.CurveNetwork;
-import com.github.micycle1.repulsivecurves.RepulsiveFlow;
+CurveNetwork loop = CurveNetwork.loop(-1, 0, -0.4, 0.6, 0.5, 0.8, 1, 0, 0.3, -0.7, -0.6, -0.4); // x0, y0, x1, y1, ...
 
-var loop = CurveNetwork.loop(-1, 0, -0.4, 0.6, 0.5, 0.8, 1, 0, 0.3, -0.7, -0.6, -0.4);
-var flow = new RepulsiveFlow(loop, 3, 6);
+RepulsiveFlow flow = new RepulsiveFlow(loop, 3, 6)
+        .add(Constraints.barycenter())
+        .add(Constraints.totalLength());
+
 flow.run(30);
 double[] xy = flow.curve().positions();
 ```
-
-With no explicit constraints, the flow fixes the barycentre and edge lengths. The numbers `3` and `6` are the
-energy exponents, also the defaults in the JTS API. Try `2` and `4.5` for more influence from distant strands.
-
-The planar solver shares one matrix factorisation between the x and y coordinates. Above 1,000 vertices it switches
-to multigrid automatically. Collision detection is enabled by default.

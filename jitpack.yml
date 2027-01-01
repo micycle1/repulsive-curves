@@ -1,0 +1,8 @@
+jdk:
+  - openjdk17
+before_install:
+  - sdk install maven 3.10.3
+  - sdk use maven 3.10.3
+  - mvn -v
+install:
+  - mvn -B -ntp clean install -DskipTests
